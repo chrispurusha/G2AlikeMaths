@@ -119,24 +119,27 @@ commit. So v1 needs no change to the engine at all.
 ## 7. The repo
 
 - `G2AlikeMaths/` (public, GPLv3): `include/g2alikemaths.h`, `src/` (the façade and `g2am_io`), `engine/`
-  (the sources above), `Docs/`, a `Makefile` and a `CMakeLists.txt` (the editor's daemon builds with make),
+  (the engine itself, §9), `g2alike/` (G2Alike's patch database, globals and module tables, copied, §8), `Docs/`, a `Makefile` and a `CMakeLists.txt` (the editor's daemon builds with make),
   static and shared library, and `examples/` - a few lines that build an OscB into a 2-Out and play a note.
 - **Licence**: GPLv3, as G2Alike. The editor is AGPLv3; GPLv3 §13 allows the two to be combined.
 - **Same rules as G2Alike's public repo**: it says what the engine does and how it was measured. The engine
-  sources point their comments at `Docs/sound-engine-reference.md` and `sound-engine-notes.md` (`// §n`); those
-  docs either come along or the pointers go.
+  sources point their comments at G2Alike's `Docs/sound-engine-reference.md`, `sound-engine-notes.md` and
+  `code-notes/` (`// §n`, `// notes §k`); those docs stay in G2Alike, which every other G2Alike doc cites them from.
 
-## 8. Keeping it in step with G2Alike (v1)
+## 8. Keeping it in step with G2Alike
 
-The engine stays developed in G2Alike for now. G2AlikeMaths takes a copy: `./sync-from-g2alike` copies the
-sources and headers in `engine/`, and records G2Alike's commit in `engine/VERSION`, so every release says which
-engine it carries. Nothing is edited in `engine/` by hand.
+Until 2026-12-08 the whole engine was a copy. Now only what the engine reads and G2Alike owns is: the patch database,
+the globals (`tG2Document`, which also carries the editor's own state), the module tables and their headers.
+`./sync-from-g2alike` copies those into `g2alike/` and records G2Alike's commit in `g2alike/VERSION`. Nothing in
+`g2alike/` is edited by hand, and it is committed, so the library builds from this repo alone.
 
-## 9. Later: G2Alike on G2AlikeMaths
+## 9. The engine lives here (2026-12-08)
 
-The engine moves into G2AlikeMaths for good, and G2Alike - application and plug-in - links it like any other
-caller. That is when the engine's types are split from G2Alike's GUI state (§6) and the SynthLib headers go.
-Not part of v1.
+`engine/` is the one copy of the engine: `soundEngine`, `paramCurves`, `waveModels`, `nordSample`, `cableChain` and
+`noteStack`. G2Alike's application, plug-ins and tools compile these files from a G2AlikeMaths checkout beside it
+(its `Docs/build.md`), with G2Alike's own headers, as SynthLib's are; engine work is done here and nowhere else.
+G2Alike does not link the library: its editor and its engine share one patch database, which the façade would
+duplicate. Still to come: splitting the engine's types from G2Alike's GUI state (§6), which would let `g2alike/` go.
 
 ## 10. Settled (2026-11-13, exchange.md)
 
@@ -150,8 +153,8 @@ Not part of v1.
 
 ## 11. Additions to the engine
 
-The engine stays in G2Alike, untouched from here. What the library needs that the engine does not offer is in
-`additions/soundEngineAdditions.c`, which `./sync-from-g2alike` appends to the COPY of `soundEngine.c`, so it reaches
-the engine's statics without G2Alike carrying it. So far: one slot's morph amount (the engine takes morph amounts only
+What the library needs that G2Alike does not is in `additions/soundEngineAdditions.c`, which `engine/soundEngine.c`
+includes at its end when `G2AM_ADDITIONS` is defined (this library's builds define it, G2Alike's do not), so it
+reaches the engine's statics without G2Alike carrying it. So far: one slot's morph amount (the engine takes morph amounts only
 from controllers, never from the patch's knobs), and one slot's meters, LEDs and voice counts (the engine answers for
-the selected slot). When G2Alike moves onto the library (§9), these become the engine's own.
+the selected slot).

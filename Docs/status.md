@@ -4,12 +4,13 @@ What is built and working. Updated with every change; when this and `api.md` dis
 
 **2026-11-13: the core is built and passes `make test`** (679 checks) on macOS. First user: AllAlike's ModAlike
 (an effect plug-in: In 1/2 through the FX area). The engine is G2Alike V1.0.5's,
-copied by `./sync-from-g2alike` (`engine/VERSION`).
+copied by `./sync-from-g2alike` (`engine/VERSION`). Since 2026-12-08 the engine itself lives in `engine/` and G2Alike compiles it from here; only its patch database and tables are copied, into `g2alike/` (`g2alike/VERSION`).
 
 | Part | State |
 |---|---|
 | Header and contract | Revised 11-13 after the first answers (`exchange.md`) |
-| Engine copied from G2Alike (`engine/`, `./sync-from-g2alike`) | Done; additions in `additions/` |
+| Engine (`engine/`), G2Alike compiles it from here | Done 2026-12-08; additions in `additions/` |
+| G2Alike's model copied (`g2alike/`, `./sync-from-g2alike`) | Done |
 | Lifetime: create, destroy, prepare, version, errors | Built, tested (prepare untested) |
 | Building: modules, cables, parameters, morph ranges, modes, uprate, settings, commit | Built, tested (modes and uprate accepted, not yet heard) |
 | Performance settings | Built; keyboard split tested |

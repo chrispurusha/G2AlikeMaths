@@ -16,7 +16,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
-// Notes: Docs/code-notes/paramCurves.h.md - "// notes §k" refers there.
+// Notes: G2Alike/Docs/code-notes/paramCurves.h.md - "// notes §k" refers there.
 
 #ifndef __PARAM_CURVES_H__
 #define __PARAM_CURVES_H__

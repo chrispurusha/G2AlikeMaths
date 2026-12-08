@@ -1,6 +1,6 @@
 # additions/soundEngineAdditions.c - notes
 
-Appended to the copy of `soundEngine.c` by `./sync-from-g2alike`; see `design.md` §11.
+Included at the end of `engine/soundEngine.c` when `G2AM_ADDITIONS` is defined, as this library's builds do and G2Alike's do not; see `design.md` §11.
 
 1. (Removed 2026-11-13: one slot's morph from its knob. The engine reads the knobs and their modes itself now,
    G2Alike's reference §26.4.)

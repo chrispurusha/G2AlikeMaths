@@ -16,7 +16,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
-// Notes: Docs/sound-engine-notes.md - "// notes §k" refers there.
+// Notes: G2Alike/Docs/sound-engine-notes.md - "// notes §k" refers there.
 
 #ifdef __cplusplus
 extern "C" {
@@ -1682,18 +1682,46 @@ static uint32_t             gOscOversampleBank[SOUND_ENGINE_MAX_ENGINES] = {[(0)
 #define MASTER_CLOCK_BPM_MIN    (30u)
 #define MASTER_CLOCK_BPM_MAX    (240u)
 
-// notes §200 - the tempo every Clk-synced module and a Master-sourced ClkGen follow: the G2's master clock
-static double engine_master_bpm(void) {
-    uint32_t bpm = gGlobalSettings.masterClock;
+// notes §228 - a plug-in host's tempo, transport and song position, one per document; set before each block
+typedef struct {
+    bool   valid;        // the host said something this block
+    bool   tempoValid;
+    double bpm;
+    bool   playing;
+    bool   beatValid;
+    double beat;         // quarter notes from the song start, at the block's start
+} tHostClock;
+static tHostClock           gHostClockBank[SOUND_ENGINE_MAX_ENGINES / MAX_SLOTS];
 
+// notes §200 - the tempo every Clk-synced module and a Master-sourced ClkGen follow: the G2's master clock, or a
+// plug-in host's tempo (§228)
+static double engine_master_bpm(void) {
+    const tHostClock * host = &gHostClockBank[ENGINE_DOC];
+    uint32_t           bpm  = gGlobalSettings.masterClock;
+
+    if (host->valid && host->tempoValid) {
+        return fmin((double)MASTER_CLOCK_BPM_MAX, fmax((double)MASTER_CLOCK_BPM_MIN, host->bpm));
+    }
     return ((bpm >= MASTER_CLOCK_BPM_MIN) && (bpm <= MASTER_CLOCK_BPM_MAX)) ? (double)bpm : ENGINE_REFERENCE_BPM;
 }
 
-// notes §200 - whether the master clock runs; with none known (no G2, no performance) it is taken as running
+// notes §200 - whether the master clock runs; with none known (no G2, no performance) it is taken as running; in a
+// plug-in host, whether its transport plays (§228)
 static bool engine_master_running(void) {
-    uint32_t bpm = gGlobalSettings.masterClock;
+    const tHostClock * host = &gHostClockBank[ENGINE_DOC];
+    uint32_t           bpm  = gGlobalSettings.masterClock;
 
+    if (host->valid) {
+        return host->playing;
+    }
     return ((bpm >= MASTER_CLOCK_BPM_MIN) && (bpm <= MASTER_CLOCK_BPM_MAX)) ? (gGlobalSettings.masterClockRunning != 0) : true;
+}
+
+// notes §228 - the calling document's host clock, for the block about to render
+void sound_engine_set_host_clock(bool valid, bool tempoValid, double bpm, bool playing, bool beatValid, double beat) {
+    gHostClockBank[ENGINE_DOC] = (tHostClock){
+        .valid = valid, .tempoValid = tempoValid && (bpm > 0.0), .bpm = bpm, .playing = playing, .beatValid = beatValid, .beat = beat,
+    };
 }
 
 
@@ -5223,9 +5251,13 @@ static void lfo_phase_build(tEngineNode * node, tModule * module, uint32_t varia
 
 // §6.6 - the connector index of a module's Sync input, -1 when it has none
 static int sync_connector_index(tModuleType moduleType) {
-    uint32_t index = 0;
+    uint32_t index   = 0;
+    uint32_t first   = 0;
+    uint32_t listEnd = 0;
 
-    for (uint32_t entry = 0; entry < array_size_connector_location_list(); entry++) {
+    connector_location_range(moduleType, &first, &listEnd);
+
+    for (uint32_t entry = first; entry < listEnd; entry++) {
         const tConnectorLocation * loc = &connectorLocationList[entry];
 
         if (loc->moduleType != moduleType) {
@@ -5588,10 +5620,12 @@ static int connector_index_for_input(tModuleType moduleType, uint32_t nth, tConn
     uint32_t total   = module_connector_count(moduleType);
     uint32_t seen    = 0;
     uint32_t index   = 0;
-    uint32_t listLen = array_size_connector_location_list();
     uint32_t entry   = 0;
+    uint32_t listEnd = 0;
 
-    for (entry = 0; entry < listLen; entry++) {
+    connector_location_range(moduleType, &entry, &listEnd);
+
+    for ( ; entry < listEnd; entry++) {
         const tConnectorLocation * loc = &connectorLocationList[entry];
 
         if (loc->moduleType != moduleType) {
@@ -6062,8 +6096,12 @@ static bool node_runs_at_control_rate(const tModule * module, tNodeKind kind) {
     if ((module->upRate != 0u) || (node_kind_can_tick_slowly(kind) == false)) {
         return false;
     }
+    uint32_t first   = 0;
+    uint32_t listEnd = 0;
 
-    for (uint32_t i = 0; i < array_size_connector_location_list(); i++) {
+    connector_location_range(module->type, &first, &listEnd);
+
+    for (uint32_t i = first; i < listEnd; i++) {
         if ((connectorLocationList[i].moduleType != module->type) || (connectorLocationList[i].direction != connectorDirOut)) {
             continue;
         }
@@ -8348,6 +8386,7 @@ static void update_from_patch_one(void) {
     if (atomic_load(&gActive) == false) {
         return;
     }
+    cable_chain_index_begin();   // cableChain notes §5: one pass over the cables for all three builds
 
     // §26.2 - at each per-voice morph's full amount as well, so a changed range is seen even when
     // nothing else moved
@@ -8358,6 +8397,7 @@ static void update_from_patch_one(void) {
     }
 
     build_snapshot(&snapshot);
+    cable_chain_index_end();
 
     // How many voices the audio thread may allocate. Published separately as well as in the snapshot
     // because the note stack asks the same question from the MIDI thread, where reading the whole
@@ -17269,6 +17309,21 @@ static void master_clock_advance(uint32_t frameCount) {
         pos->tickRemainder = 0.0;
         return;
     }
+    const tHostClock *     host  = &gHostClockBank[ENGINE_DOC];
+
+    // notes §228 - locked to a playing host's song position: the phase at the block's end, 2^(56 - sync) a beat
+    if (host->valid && host->beatValid) {
+        double beats = host->beat + (((double)frameCount * engine_master_bpm()) / (60.0 * rate));
+
+        for (uint32_t n = 0; n < CLKGEN_SYNC_SETTINGS; n++) {
+            double whole = floor(beats * (double)(1u << (8u - n)));   // 2^(56-n) a beat, taken in two parts below
+
+            atomic_store(&pos->phase[n], ((uint64_t)(int64_t)whole << 48) + (uint64_t)llround((beats * (double)(1u << (8u - n)) - whole) * 281474976710656.0));
+        }
+
+        pos->tickRemainder = 0.0;
+        return;
+    }
     double                 exact = pos->tickRemainder + (((double)frameCount * CLKGEN_TICK_HZ) / rate);
     uint64_t               ticks = (uint64_t)exact;
 
@@ -17547,4 +17602,6 @@ uint32_t sound_engine_nan_repairs(int32_t * module) {
 }
 
 
+#ifdef G2AM_ADDITIONS // G2AlikeMaths only: its additions reach the statics above (additions/soundEngineAdditions.c)
 #include "../additions/soundEngineAdditions.c"
+#endif

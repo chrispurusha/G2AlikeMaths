@@ -16,7 +16,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
-// Notes: Docs/code-notes/noteStack.c.md - "// notes §k" refers there.
+// Notes: G2Alike/Docs/code-notes/noteStack.c.md - "// notes §k" refers there.
 
 // See noteStack.h for why this is not in midiInput.c any more.
 

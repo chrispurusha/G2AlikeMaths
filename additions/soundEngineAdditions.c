@@ -1,5 +1,5 @@
 /*
- * G2AlikeMaths - additions to the engine copied from G2Alike.
+ * G2AlikeMaths - additions to the engine, for this library only.
  *
  * Copyright (C) 2026 Chris Turner <chris_purusha@icloud.com>
  *
@@ -17,8 +17,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-// Included at the END of engine/soundEngine.c by ./sync-from-g2alike, so it reaches the engine's statics.
-// G2Alike's own copy of the engine knows nothing of it. Notes: Docs/code-notes/additions.md
+// Included at the END of engine/soundEngine.c when G2AM_ADDITIONS is defined, so it reaches the engine's statics.
+// G2Alike compiles the same engine without it. Notes: Docs/code-notes/additions.md
 
 // notes §2 - the engine's own readouts, for one named slot rather than the selected one
 #define G2AM_ON_SLOT(slot, type, call) \

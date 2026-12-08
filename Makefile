@@ -6,12 +6,12 @@
 CC      ?= cc
 BUILD   ?= build
 UNAME   := $(shell uname -s)
-ENGINE_VERSION := $(shell head -1 engine/VERSION 2>/dev/null || echo unknown)
+ENGINE_VERSION := $(shell head -1 g2alike/VERSION 2>/dev/null || echo unknown)
 
 CFLAGS  ?= -O2
 CFLAGS  += -std=gnu11 -fPIC -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers
-CFLAGS  += -DSYNTHLIB_PLUGIN_BUILD -DG2AM_ENGINE_VERSION='"$(ENGINE_VERSION)"'
-CFLAGS  += -Iinclude -Iengine -Iengine/synthlib
+CFLAGS  += -DSYNTHLIB_PLUGIN_BUILD -DG2AM_ADDITIONS -DG2AM_ENGINE_VERSION='"$(ENGINE_VERSION)"'
+CFLAGS  += -Iinclude -Iengine -Ig2alike -Ig2alike/synthlib
 LDLIBS  := -lm -lpthread
 
 # ARCHS="-arch arm64 -arch x86_64" for a universal build (AllAlike's plug-ins want one)
@@ -27,7 +27,7 @@ else
     SHFLAGS := -shared
 endif
 
-ENGINE_SRC := $(wildcard engine/*.c)
+ENGINE_SRC := $(wildcard engine/*.c) $(wildcard g2alike/*.c)
 LIB_SRC    := $(wildcard src/*.c)
 OBJ        := $(patsubst %.c,$(BUILD)/obj/%.o,$(ENGINE_SRC) $(LIB_SRC))
 STATIC     := $(BUILD)/libg2alikemaths.a

@@ -1,7 +1,9 @@
 #!/bin/bash
 #
-# Copies G2Alike's sound engine into engine/, read-only: G2Alike is not changed. Never edit engine/ by hand;
-# what the library adds to the engine lives in additions/ and is attached to the copy here. engine/VERSION records which G2Alike commit it came from.
+# The engine itself lives here, in engine/, and G2Alike compiles it from this checkout. What this copies is the
+# rest: G2Alike's patch database, globals and module tables, which the engine reads and G2Alike owns, into
+# g2alike/, read-only: G2Alike is not changed. Never edit g2alike/ by hand. g2alike/VERSION records which G2Alike
+# commit it came from.
 #
 #   ./sync-from-g2alike [path to G2Alike]     default: ../G2Alike
 
@@ -12,19 +14,18 @@ set -o pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 G2="$(cd "${1:-$HERE/../G2Alike}" && pwd)"
 SL="$(cd "$G2/../SynthLib" && pwd)"
-OUT="$HERE/engine"
+OUT="$HERE/g2alike"
 
-# The headless engine: the same list as G2Alike's tools/do-render, which proves it links with no GUI
+# What the engine links against besides itself: the rest of G2Alike's tools/do-render list
 SOURCES=(
-    soundEngine.c paramCurves.c waveModels.c nordSample.c dataBase.c globalVars.c cableChain.c
-    moduleResourcesAccess.c patchParamsResources.c noteStack.c
+    dataBase.c globalVars.c moduleResourcesAccess.c patchParamsResources.c
 )
 
-# Their header closure (cc -M), plus constData.h for the module short names
+# The engine's header closure (cc -M) less engine/'s own headers, plus constData.h for the module short names
 HEADERS=(
-    audioOutput.h cableChain.h constData.h dataBase.h defs.h globalVars.h midiInput.h moduleResources.h
-    moduleResourcesAccess.h msgQueue.h nordSample.h noteStack.h paramCurves.h patchParamsResources.h
-    renderParams.h soundEngine.h splitView.h sysIncludes.h topbarControls.def types.h waveModels.h
+    audioOutput.h constData.h dataBase.h defs.h globalVars.h midiInput.h moduleResources.h
+    moduleResourcesAccess.h msgQueue.h patchParamsResources.h renderParams.h splitView.h sysIncludes.h
+    topbarControls.def types.h
 )
 
 # Headers only, no SynthLib code: types the engine's headers name (design.md §6)
@@ -40,9 +41,6 @@ for f in "${SOURCES[@]}" "${HEADERS[@]}"; do
 done
 
 cp "$G2/plugin/g2HostIo.c" "$OUT/g2HostIo.c"
-
-# G2AlikeMaths' own additions, which need the engine's statics: appended to the copy, never to G2Alike
-printf '\n#include "../additions/soundEngineAdditions.c"\n' >> "$OUT/soundEngine.c"
 
 for f in "${SYNTHLIB_HEADERS[@]}"; do
     cp "$SL/src/$f" "$OUT/synthlib/$f"
@@ -73,4 +71,4 @@ awk '
     echo "synced $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$OUT/VERSION"
 
-echo "engine/ synced from $G2 ($(head -1 "$OUT/VERSION")), $(wc -l < "$OUT/moduleStatus.inc" | tr -d ' ') module verdicts"
+echo "g2alike/ synced from $G2 ($(head -1 "$OUT/VERSION")), $(wc -l < "$OUT/moduleStatus.inc" | tr -d ' ') module verdicts"

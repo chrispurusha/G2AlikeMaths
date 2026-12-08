@@ -1,6 +1,8 @@
 -std=gnu11
 -DSYNTHLIB_PLUGIN_BUILD
+-DG2AM_ADDITIONS
 -Iinclude
 -Iengine
--Iengine/synthlib
+-Ig2alike
+-Ig2alike/synthlib
 -Iadditions

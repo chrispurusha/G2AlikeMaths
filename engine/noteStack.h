@@ -16,7 +16,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
-// Notes: Docs/code-notes/noteStack.h.md - "// notes §k" refers there.
+// Notes: G2Alike/Docs/code-notes/noteStack.h.md - "// notes §k" refers there.
 
 #ifndef __NOTE_STACK_H__
 #define __NOTE_STACK_H__
