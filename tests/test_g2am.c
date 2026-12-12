@@ -483,8 +483,8 @@ static void test_latency(void) {
 // Mean |L - R| over a take, with In 1/2 carrying the same sine
 static double side_difference(g2am_engine * e) {
     int     frames = SECONDS(0.5);
-    float * left   = calloc((size_t)frames, sizeof(float));
-    float * right  = calloc((size_t)frames, sizeof(float));
+    float * left   = calloc((size_t)(frames + BLOCK), sizeof(float));   // the last whole block runs past frames
+    float * right  = calloc((size_t)(frames + BLOCK), sizeof(float));
     float   sine[BLOCK];
     static long phase;
     double  sum = 0.0;
