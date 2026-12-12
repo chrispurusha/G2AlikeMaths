@@ -30,6 +30,8 @@ jobs:
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
-          install: make mingw-w64-ucrt-x86_64-gcc
-      # static only: no .so to make on Windows
-      - run: make -j4 static CC="gcc -include stdint.h" && make test CC="gcc -include stdint.h"
+          install: make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-gdb
+      # static only: no .so to make on Windows. On a crash, gdb shows where (stdout is lost: fully buffered in a pipe)
+      - run: |
+          make -j4 static CC="gcc -include stdint.h" && make build/test_g2am CC="gcc -include stdint.h -g"
+          ./build/test_g2am || { gdb -batch -ex run -ex bt -ex "info threads" ./build/test_g2am; exit 1; }
