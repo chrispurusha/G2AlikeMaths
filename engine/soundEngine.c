@@ -1314,6 +1314,7 @@ typedef struct {
     _Atomic uint64_t phase[CLKGEN_SYNC_SETTINGS];
     double           tickRemainder;     // audio thread only
 } tMasterClockPosition;
+_Static_assert((SOUND_ENGINE_MAX_ENGINES % MAX_SLOTS) == 0, "SOUND_ENGINE_MAX_ENGINES must be a whole number of G2s (notes §204b)");
 static tMasterClockPosition gMasterPositionBank[SOUND_ENGINE_MAX_ENGINES / MAX_SLOTS];
 
 typedef struct {
