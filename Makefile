@@ -63,7 +63,14 @@ $(PUBLIC): $(OBJ)
 	@rm -f $@.all
 endif
 
+# Windows (MSYS2/MinGW): GNU ld's relocatable link (-r) corrupts COFF relocations - RIP-relative reads of globals
+# land outside the image and crash - so the archive holds the objects as they are, and there the engine's names
+# stay global
+ifneq ($(filter MINGW% MSYS%,$(UNAME)),)
+$(STATIC): $(OBJ)
+else
 $(STATIC): $(PUBLIC)
+endif
 	@rm -f $@
 	ar rcs $@ $^
 

@@ -128,7 +128,10 @@ This pull request is build-only, with no API change:
 - `SOUND_ENGINE_MAX_ENGINES` can be set by the build (`make ENGINES=4`). With 128 engines the library holds ~770 MB of
   zero-fill; that is free on macOS and Linux, but it counts against Windows' commit charge. We need one G2 (4).
   `make test` itself needs more than 8.
-- `make static`, for MinGW, where there is no `.so` to make.
+- `make static`, for MinGW, where there is no `.so` to make. On Windows the archive holds the objects as they are:
+  GNU ld's relocatable link (`ld -r`, before the `objcopy` that hides the engine's names) corrupts COFF relocations
+  there - nine functions, `engine_render_slot()` among them, read globals at 0x100000000, outside the image, and
+  `make test` crashed. Linked directly the same objects are fine, so on Windows the engine's names stay global.
 - `src/hostStubs.c`: a no-op `msg_send()`. `engine/cableChain.c`'s `cable_send_message()` calls it; Apple's linker lets
   that through, GNU ld does not.
 - `tests/test_g2am.c`: `side_difference()` rendered whole blocks past the end of its buffer (24000 frames is not a

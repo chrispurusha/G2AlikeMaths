@@ -25,7 +25,7 @@ copied by `./sync-from-g2alike` (`engine/VERSION`). Since 2026-12-08 the engine 
 | Build: CMakeLists.txt | Not started |
 | Examples | `examples/play_note.c` |
 | macOS | Builds and passes |
-| Windows | MSYS2 UCRT64 job in `.github/workflows/test.yml`, not yet run |
+| Windows | MSYS2 UCRT64 job in `.github/workflows/test.yml`; static library only, its objects archived unmerged (`ld -r` breaks COFF relocations), so the engine's names stay global there |
 | Linux | Builds (gcc 14, arm64, with `-include stdint.h`); `make test` 677-678 of 679 - the LFO link's "in step" checks, see `exchange.md` 2026-12-12 |
 
 Known limits:
