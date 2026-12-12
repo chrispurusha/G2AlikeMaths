@@ -31,12 +31,8 @@ jobs:
         with:
           msystem: UCRT64
           install: make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-gdb
-      # static only: no .so to make on Windows. On a crash, gdb shows where (stdout is lost: fully buffered in a pipe)
+      # static only: no .so to make on Windows. Built with -g so a crash shows its source line: gdb prints the
+      # backtrace, the faulting instruction and the registers (stdout is lost: fully buffered in a pipe)
       - run: |
-          make -j4 static CC="gcc -include stdint.h" && make build/test_g2am CC="gcc -include stdint.h -g"
-          ./build/test_g2am || { gdb -batch -ex run -ex bt -ex "info threads" ./build/test_g2am; exit 1; }
-      # Diagnostic: the same test with an 8 MB main-thread stack, as on macOS/Linux (Windows gives 1 MB)
-      - if: failure()
-        run: |
-          gcc -include stdint.h -g -O2 -std=gnu11 -Iinclude -o build/test_g2am_8mb tests/test_g2am.c build/libg2alikemaths.a -lm -lpthread -Wl,--stack,8388608
-          ./build/test_g2am_8mb | tail -3
+          make -j4 static CC="gcc -include stdint.h -g" && make build/test_g2am CC="gcc -include stdint.h -g"
+          ./build/test_g2am || { gdb -batch -ex run -ex "bt 8" -ex "x/4i \$pc" -ex "info registers" -ex "info locals" ./build/test_g2am; exit 1; }
