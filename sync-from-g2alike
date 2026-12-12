@@ -30,7 +30,7 @@ HEADERS=(
 
 # Headers only, no SynthLib code: types the engine's headers name (design.md §6)
 SYNTHLIB_HEADERS=(
-    floatingPanel.h geometry.h synthlibDefs.h synthlibGlobals.h synthlibQueue.h synthlibTypes.h
+    floatingPanel.h geometry.h meterView.h synthlibDefs.h synthlibGlobals.h synthlibQueue.h synthlibTap.h synthlibTypes.h
 )
 
 rm -rf "$OUT"
