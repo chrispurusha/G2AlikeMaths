@@ -9,13 +9,13 @@ jobs:
   macos:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: make -j4 && make test
 
   linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # -include stdint.h: G2Alike's sysIncludes.h (copied into g2alike/) does not include it yet,
       # and glibc's headers do not bring it in by the way Apple's do
       - run: make -j4 CC="gcc -include stdint.h" && make test CC="gcc -include stdint.h"
@@ -26,7 +26,7 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -35,3 +35,8 @@ jobs:
       - run: |
           make -j4 static CC="gcc -include stdint.h" && make build/test_g2am CC="gcc -include stdint.h -g"
           ./build/test_g2am || { gdb -batch -ex run -ex bt -ex "info threads" ./build/test_g2am; exit 1; }
+      # Diagnostic: the same test with an 8 MB main-thread stack, as on macOS/Linux (Windows gives 1 MB)
+      - if: failure()
+        run: |
+          gcc -include stdint.h -g -O2 -std=gnu11 -Iinclude -o build/test_g2am_8mb tests/test_g2am.c build/libg2alikemaths.a -lm -lpthread -Wl,--stack,8388608
+          ./build/test_g2am_8mb | tail -3
