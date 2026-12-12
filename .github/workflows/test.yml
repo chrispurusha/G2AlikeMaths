@@ -1,0 +1,38 @@
+# make test on the three platforms the library's first caller (NordModularG2-Editor) ships for
+name: Test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - run: make -j4 && make test
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # -include stdint.h: G2Alike's sysIncludes.h (copied into g2alike/) does not include it yet,
+      # and glibc's headers do not bring it in by the way Apple's do
+      - run: make -j4 CC="gcc -include stdint.h" && make test CC="gcc -include stdint.h"
+
+  windows:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-gdb
+      # static only: no .so to make on Windows. Built with -g so a crash shows its source line: gdb prints the
+      # backtrace, the faulting instruction and the registers (stdout is lost: fully buffered in a pipe)
+      - run: |
+          make -j4 static CC="gcc -include stdint.h -g" && make build/test_g2am CC="gcc -include stdint.h -g"
+          ./build/test_g2am || { gdb -batch -ex run -ex "bt 8" -ex "x/4i \$pc" -ex "info registers" -ex "info locals" ./build/test_g2am; exit 1; }

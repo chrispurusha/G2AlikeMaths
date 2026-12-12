@@ -1,5 +1,6 @@
 # G2AlikeMaths - builds $(BUILD)/libg2alikemaths.a and .dylib/.so, the example and the tests.
 #   make            the libraries
+#   make static     the static library only (MSYS2/MinGW: no .so to make)
 #   make test       the test harness (tests/), offline: renders and checks what it hears
 #   make example    examples/play_note
 
@@ -13,6 +14,12 @@ CFLAGS  += -std=gnu11 -fPIC -Wall -Wextra -Wno-unused-parameter -Wno-sign-compar
 CFLAGS  += -DSYNTHLIB_PLUGIN_BUILD -DG2AM_ADDITIONS -DG2AM_ENGINE_VERSION='"$(ENGINE_VERSION)"'
 CFLAGS  += -Iinclude -Iengine -Ig2alike -Ig2alike/synthlib
 LDLIBS  := -lm -lpthread
+
+# ENGINES=4 for a caller with one G2 (four slots): the engine banks are zero-fill, ~5 MB per engine
+ENGINES ?=
+ifneq ($(ENGINES),)
+    CFLAGS  += -DSOUND_ENGINE_MAX_ENGINES=$(ENGINES)
+endif
 
 # ARCHS="-arch arm64 -arch x86_64" for a universal build (AllAlike's plug-ins want one)
 ARCHS   ?=
@@ -34,6 +41,8 @@ STATIC     := $(BUILD)/libg2alikemaths.a
 
 all: $(STATIC) $(SHARED)
 
+static: $(STATIC)
+
 $(BUILD)/obj/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c -o $@ $<
@@ -54,7 +63,14 @@ $(PUBLIC): $(OBJ)
 	@rm -f $@.all
 endif
 
+# Windows (MSYS2/MinGW): GNU ld's relocatable link (-r) corrupts COFF relocations - RIP-relative reads of globals
+# land outside the image and crash - so the archive holds the objects as they are, and there the engine's names
+# stay global
+ifneq ($(filter MINGW% MSYS%,$(UNAME)),)
+$(STATIC): $(OBJ)
+else
 $(STATIC): $(PUBLIC)
+endif
 	@rm -f $@
 	ar rcs $@ $^
 
@@ -75,4 +91,4 @@ example: $(BUILD)/play_note
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test example clean
+.PHONY: all static test example clean

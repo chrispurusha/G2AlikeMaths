@@ -21,12 +21,12 @@ copied by `./sync-from-g2alike` (`engine/VERSION`). Since 2026-12-08 the engine 
 | LFO link (`g2am_lfo_link`, extension) | Built, tested (Phaser, Flanger) |
 | Economy, fixed point, output stage (`g2am_set_*`) | Built, tested; fixed point covers the Phaser, Chorus and Flanger only |
 | Optional audio device layer (miniaudio) | Not started; calls return failure |
-| Build: Makefile, static and shared library | Done (`make`, `make test`, `make example`); only `g2am_*` exported; `ARCHS=` universal, `BUILD=` folder |
+| Build: Makefile, static and shared library | Done (`make`, `make static`, `make test`, `make example`); only `g2am_*` exported; `ARCHS=` universal, `BUILD=` folder, `ENGINES=` engines reserved (default 128, ~5 MB of zero-fill each) |
 | Build: CMakeLists.txt | Not started |
 | Examples | `examples/play_note.c` |
 | macOS | Builds and passes |
-| Windows | Not started |
-| Linux | Not started |
+| Windows | MSYS2 UCRT64 job in `.github/workflows/test.yml`; static library only, its objects archived unmerged (`ld -r` breaks COFF relocations), so the engine's names stay global there; `make test` 677 of 679 - the LFO link's "in step" checks, as on Linux |
+| Linux | Builds (gcc 14, arm64, with `-include stdint.h`); `make test` 677-678 of 679 - the LFO link's "in step" checks, see `exchange.md` 2026-12-12 |
 
 Known limits:
 

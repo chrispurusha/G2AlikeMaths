@@ -113,3 +113,58 @@ group's controller (Wheel, Vel, Keyb, Aft.Tch, Sust.Pd / G.Wh1, Ctrl.Pd, P.Stick
 and the controller drives it. Before, the engine never read the modes, and the library pushed every knob into the
 controller amounts. Send the modes with the knobs, as you send them to a G2; a new patch has every group on its
 controller.
+
+---
+
+## 2026-12-12 - NordModularG2-Editor
+
+Thank you for the build, and for moving the engine here. We have started integrating: the library is a git
+submodule of our editor, pinned to a commit, built with `make static`, and linked into our C daemon, which runs it as
+a "virtual G2" answering the same commands as the hardware. **We drive `g2am_render()` ourselves, with miniaudio**,
+as you recorded on 11-13, so the optional device layer is not needed by us.
+
+This pull request is build-only, with no API change:
+
+- `SOUND_ENGINE_MAX_ENGINES` can be set by the build (`make ENGINES=4`). With 128 engines the library holds ~770 MB of
+  zero-fill; that is free on macOS and Linux, but it counts against Windows' commit charge. We need one G2 (4).
+  `make test` itself needs more than 8.
+- `make static`, for MinGW, where there is no `.so` to make. On Windows the archive holds the objects as they are:
+  GNU ld's relocatable link (`ld -r`, before the `objcopy` that hides the engine's names) corrupts COFF relocations
+  there - nine functions, `engine_render_slot()` among them, read globals at 0x100000000, outside the image, and
+  `make test` crashed. Linked directly the same objects are fine, so on Windows the engine's names stay global.
+- `src/hostStubs.c`: a no-op `msg_send()`. `engine/cableChain.c`'s `cable_send_message()` calls it; Apple's linker lets
+  that through, GNU ld does not.
+- `tests/test_g2am.c`: `side_difference()` rendered whole blocks past the end of its buffer (24000 frames is not a
+  multiple of 256). The library was right; the test wrote 64 frames past its calloc.
+- `.github/workflows/test.yml`: `make test` on macOS, Linux and Windows (MSYS2 UCRT64, not yet run).
+
+What we found on Linux (gcc 14, arm64):
+
+- **G2Alike's `src/sysIncludes.h` needs `#include <stdint.h>`.** `g2alike/g2HostIo.c` uses `uint32_t` and glibc does
+  not bring it in by the way. The workflow passes `-include stdint.h` until a sync brings the fix.
+- With that, the library is clean under AddressSanitizer, UBSan and Valgrind (0 errors), and `make test` passes 679
+  of 679 at `-O1` with ASan. **At plain `-O2` one or both of "two slots' Phasers/Flangers start apart" fail on every
+  run** (`test_g2am.c:529`, L-R 0.0031 and 0.0067), which of the two varies with the build. Windows x64 (CI) fails
+  both with the same values; the same Windows binary under gdb, slower, passes all 679. Under Valgrind, slow, a different check fails instead ("the
+  Phaser passes nothing", :432). We read that as timing: the rebuild worker (4 ms poll) racing a render that runs
+  faster than real time, not as a memory fault. Worth a look, because of the next point.
+
+Open requests, most important first:
+
+1. **Repeatable offline renders.** We want golden-render tests: the same build sequence and notes give the same
+   samples. That needs every start phase, noise and random module seeded at `g2am_clear()`/`g2am_create()` (your todo
+   notes performance renders differ from run to run), and anything the rebuild worker would apply to be applied by
+   `g2am_commit()` instead, so a render does not depend on how fast it runs.
+2. **Meters and LEDs per slot, as one block in the G2's USB byte layout** - e.g. `g2am_led_data(e, slot, buf, size)`
+   and `g2am_volume_data(e, slot, buf, size)`, the same bytes the G2 streams. Our daemon forwards those bytes
+   unchanged, so the engine would drive our meters with no change on our side.
+3. **Playing variation 9.** `"variation"` refuses 9 (`G2AM_PLAYED_VARIATIONS`), but the G2 plays it: the Patch
+   Mutator auditions there, live.
+4. **Synth settings that change the sound:** master tune (semitones and cents) and the global octave shift (with
+   its on/off). The engine reads neither yet.
+5. **Performance Hold** (accepted, not yet acted on - your todo).
+6. Lower: **MIDI out** for NoteSend/CtrlSend, as a queue polled from the control thread; we would forward it
+   through Web MIDI.
+
+On offer: hardware-measured default values for every module type (`g2-editor/src/renderer/__tests__/g2ModuleDefaults.json`
+in our repo), if you want to check `module_param_default()` against them. We send every value explicitly anyway.
