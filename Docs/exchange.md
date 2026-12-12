@@ -144,7 +144,8 @@ What we found on Linux (gcc 14, arm64):
   not bring it in by the way. The workflow passes `-include stdint.h` until a sync brings the fix.
 - With that, the library is clean under AddressSanitizer, UBSan and Valgrind (0 errors), and `make test` passes 679
   of 679 at `-O1` with ASan. **At plain `-O2` one or both of "two slots' Phasers/Flangers start apart" fail on every
-  run** (`test_g2am.c:529`, L-R 0.0031 and 0.0067), which of the two varies with the build. Under Valgrind, slow, a different check fails instead ("the
+  run** (`test_g2am.c:529`, L-R 0.0031 and 0.0067), which of the two varies with the build. Windows x64 (CI) fails
+  both with the same values; the same Windows binary under gdb, slower, passes all 679. Under Valgrind, slow, a different check fails instead ("the
   Phaser passes nothing", :432). We read that as timing: the rebuild worker (4 ms poll) racing a render that runs
   faster than real time, not as a memory fault. Worth a look, because of the next point.
 
