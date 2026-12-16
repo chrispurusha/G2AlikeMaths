@@ -1880,6 +1880,10 @@ static double                 gOutCouplingRateBank[SOUND_ENGINE_MAX_ENGINES];   
 static double                 gOutCouplingPoleBank[SOUND_ENGINE_MAX_ENGINES];
 #define gOutCouplingRate     (gOutCouplingRateBank[SE])
 #define gOutCouplingPole     (gOutCouplingPoleBank[SE])
+static double                 gSlotGainRateBank[SOUND_ENGINE_MAX_ENGINES];                              // notes §231 - the rate the step below is for
+static double                 gSlotGainStepBank[SOUND_ENGINE_MAX_ENGINES];
+#define gSlotGainRate        (gSlotGainRateBank[SE])
+#define gSlotGainStep        (gSlotGainStepBank[SE])
 static double                 gDacStateBank[SOUND_ENGINE_MAX_ENGINES][SOUND_ENGINE_OUT_CHANNELS];                         // notes §199 - the past input
 static double                 gDacStateOutBank[SOUND_ENGINE_MAX_ENGINES][SOUND_ENGINE_OUT_CHANNELS][2];                   // and two past outputs
 static uint32_t               gOutPairsLiveBank[SOUND_ENGINE_MAX_ENGINES] = {[(0) ... SOUND_ENGINE_MAX_ENGINES - 1] = 2}; // notes §217
@@ -2264,9 +2268,7 @@ static double       gRvPhaseBank[SOUND_ENGINE_MAX_ENGINES];
 #define gRvPhase    (gRvPhaseBank[SE])      // §20.4 - the LFO, -2^23..2^23 as the instrument counts
 
 // notes §205 - an economy graph (48 kHz) steps the network twice a sample, at its own rate
-static uint32_t rv_steps(void) {
-    SE_LOCAL;
-
+static uint32_t rv_steps(SE_ARG) {
     return (gSampleRate < ECONOMY_GRAPH_BELOW) ? 2u : 1u;
 }
 
@@ -2283,12 +2285,10 @@ static int32_t rv_mix_cube(int32_t u) {
     return (int32_t)((((int64_t)(int32_t)(uint32_t)((hi * sl) + ((lo * sl) >> 16) + (lo * sh))) >> 7) + (hi * sh * 0x200));
 }
 
-static void reverb_build(tEngineNode * node, uint32_t type, double timeDial, double brightDial, double mixDial) {
-    SE_LOCAL;
-
+static void reverb_build(SE_ARG, tEngineNode * node, uint32_t type, double timeDial, double brightDial, double mixDial) {
     uint32_t room    = (type < REVERB_TYPE_COUNT) ? type : 0u;
     float    roomF   = kRvRoomSize[room];
-    double   rate    = (gSampleRate * (double)rv_steps()) / RV_BASE_RATE;
+    double   rate    = (gSampleRate * (double)rv_steps(tEngineIdx)) / RV_BASE_RATE;
 
     for (uint32_t i = 0; i < (uint32_t)eRvPlaceCount; i++) {
         double at = floor(((double)roomF * kRvPlace[i].k) + RV_TAP_BASE) - RV_CURSOR_LEAD + (double)kRvPlace[i].step;
@@ -2548,9 +2548,7 @@ bool sound_engine_dac_emulation(void) {
 
 // notes §199 - Vicanek's matched second-order low-pass: the analogue poles exactly, the zeros chosen
 // so the magnitude matches the analogue one at DC, at the corner and at Nyquist
-static void dac_filter_design(double rate) {
-    SE_LOCAL;
-
+static void dac_filter_design(SE_ARG, double rate) {
     double w0   = 2.0 * M_PI * DAC_FILTER_HZ / rate;
     double zeta = 1.0 / (2.0 * DAC_FILTER_Q);
     double r    = exp(-zeta * w0);
@@ -2740,9 +2738,7 @@ static void build_decimator(void);
 static void reset_node_state(void);
 
 // True when the graph or oscillator factor changed, which leaves the state tuned to the old rate.
-static bool apply_sample_rate(double sampleRate) {
-    SE_LOCAL;
-
+static bool apply_sample_rate(SE_ARG, double sampleRate) {
     uint32_t wasGraph = gOversample;
     uint32_t wasOsc   = gOscOversample;
 
@@ -2764,7 +2760,7 @@ static bool apply_sample_rate(double sampleRate) {
 static void set_sample_rate_one(double sampleRate) {
     SE_LOCAL;
 
-    if (apply_sample_rate(sampleRate) == true) {
+    if (apply_sample_rate(tEngineIdx, sampleRate) == true) {
         // notes §205 - a running engine keeps nothing tuned to the old graph rate; one not yet
         // started is primed afterwards anyway
         if (atomic_load(&gActive) == true) {
@@ -3000,10 +2996,13 @@ static void build_decimator(void) {
 // CoreAudio for one — can prepare the engine without audioOutput.c being involved at all.
 static void split_worker_ensure(void);   // notes §202
 
+static void lev_scaler_table_fill(void);
+
 static void engine_prime(void) {
     SE_LOCAL;
 
     build_decimator();
+    lev_scaler_table_fill();
     // notes §65
     gNoteRead     = atomic_load(&gNoteWrite);
     reset_node_state();
@@ -3405,9 +3404,7 @@ static void cc_to_slot(uint32_t slot, uint32_t controller, uint32_t value) {
 // §62.2 - a NoteSend's note into one slot's queue: its own for This, or the slot it names. Not the
 // keyboard's routing, which in a performance would play every slot with Keyboard on.
 // notes §225 - a note a NoteSend delivers, on the receiving slot's "This" row, as a NoteRcv on This hears it
-static void note_this_row(int32_t note, uint8_t velocity, bool on) {
-    SE_LOCAL;
-
+static void note_this_row(SE_ARG, int32_t note, uint8_t velocity, bool on) {
     if ((note < 0) || (note >= (int32_t)MIDI_KEY_COUNT)) {
         return;
     }
@@ -3420,9 +3417,7 @@ static void note_this_row(int32_t note, uint8_t velocity, bool on) {
     }
 }
 
-static void note_to_slot(uint32_t slot, int32_t note, uint8_t velocity, bool on) {
-    SE_LOCAL;
-
+static void note_to_slot(SE_ARG, uint32_t slot, int32_t note, uint8_t velocity, bool on) {
     int32_t  was = sEngineSlot;
     // notes §219 - sent by the FX pass to its own slot's voices while they may run ahead on the worker: due a
     // ring past this record, beyond anywhere the voices can be yet, so their lead cannot move it
@@ -3430,7 +3425,7 @@ static void note_to_slot(uint32_t slot, int32_t note, uint8_t velocity, bool on)
 
     sEngineSlot = (int32_t)(slot % MAX_SLOTS);
     note_queue_due(note, velocity, on, due);
-    note_this_row(note, velocity, on);   // notes §225 - and as on the slot's own channel, for its NoteRcvs
+    note_this_row(tEngineIdx, note, velocity, on);   // notes §225 - and as on the slot's own channel, for its NoteRcvs
     sEngineSlot = was;
 }
 
@@ -3506,9 +3501,7 @@ static uint32_t voice_count_for_patch(uint32_t slot) {
 }
 
 // The highest key still held, or -1 when none is. §15.2
-static int32_t highest_key_held(void) {
-    SE_LOCAL;
-
+static int32_t highest_key_held(SE_ARG) {
     for (int32_t key = MIDI_KEY_COUNT - 1; key >= 0; key--) {
         if (gKeyHeld[key] > 0) {
             return key;
@@ -3519,9 +3512,7 @@ static int32_t highest_key_held(void) {
 }
 
 // §15.3 - every voice is held: the oldest goes, unless it has the lowest note and the new one is higher.
-static uint32_t voice_to_steal(uint32_t count, int32_t note) {
-    SE_LOCAL;
-
+static uint32_t voice_to_steal(SE_ARG, uint32_t count, int32_t note) {
     int32_t lowest   = MIDI_KEY_COUNT;
     int32_t oldest   = -1;
     int32_t runnerUp = -1;
@@ -3546,9 +3537,7 @@ static uint32_t voice_to_steal(uint32_t count, int32_t note) {
 }
 
 // notes §69
-static uint32_t voice_to_allocate(uint32_t count, int32_t note, bool * stolen) {
-    SE_LOCAL;
-
+static uint32_t voice_to_allocate(SE_ARG, uint32_t count, int32_t note, bool * stolen) {
     uint32_t best      = 0;
     uint64_t bestOrder = UINT64_MAX;
 
@@ -3567,7 +3556,7 @@ static uint32_t voice_to_allocate(uint32_t count, int32_t note, bool * stolen) {
         return best;
     }
     *stolen = true;   // §15.3a - in EVERY mode, Mono and Legato included, as the instrument does
-    return voice_to_steal(count, note);
+    return voice_to_steal(tEngineIdx, count, note);
 }
 
 // §26.2 - the table rows nearest a velocity and a note, and the morph amount each row was built at
@@ -3579,9 +3568,7 @@ static uint8_t velocity_row(uint8_t velocity) {
 static double gKeyMorphShiftBank[SOUND_ENGINE_MAX_ENGINES];
 #define gKeyMorphShift    (gKeyMorphShiftBank[SE])
 
-static uint8_t key_row(int32_t note) {
-    SE_LOCAL;
-
+static uint8_t key_row(SE_ARG, int32_t note) {
     int32_t row = note + (int32_t)lround(gKeyMorphShift);
 
     row = (row < 0) ? 0 : row;
@@ -3606,10 +3593,8 @@ static void merge_last_nodes(const tSoundEngineParams * params);
 // The second half of voice_note_on(): everything that starts a note once the voice is settled on.
 // Split out because a STOLEN voice does not start its note here - it fades first (§15.3a), and
 // start_pending_steals() calls this from the render loop when that fade has finished.
-static void voice_start_note(uint32_t chosen, int32_t note, uint8_t velocity, bool overlap,
+static void voice_start_note(SE_ARG, uint32_t chosen, int32_t note, uint8_t velocity, bool overlap,
                              const tSoundEngineParams * params) {
-    SE_LOCAL;
-
     tVoice * voice = &gVoice[chosen];
 
     voice->stealWait          = 0;
@@ -3635,7 +3620,7 @@ static void voice_start_note(uint32_t chosen, int32_t note, uint8_t velocity, bo
     voice->velocity           = velocity;
     gKeyMorphShift            = params->octaveSemis;
     voice->row[eAxisVelocity] = velocity_row(velocity);
-    voice->row[eAxisKey]      = key_row(note);
+    voice->row[eAxisKey]      = key_row(tEngineIdx, note);
     voice->sustained          = false;
     voice->release            = 0;
     voice->gate               = true;
@@ -3651,9 +3636,7 @@ static void voice_start_note(uint32_t chosen, int32_t note, uint8_t velocity, bo
     merge_last_nodes(params);
 }
 
-static void voice_note_on(int32_t note, uint8_t velocity, const tSoundEngineParams * params) {
-    SE_LOCAL;
-
+static void voice_note_on(SE_ARG, int32_t note, uint8_t velocity, const tSoundEngineParams * params) {
     uint32_t count  = atomic_load(&gEngineVoices);
 
     // Bounded BEFORE it is used to pick a voice, not after. A published count is already clamped,
@@ -3665,7 +3648,7 @@ static void voice_note_on(int32_t note, uint8_t velocity, const tSoundEnginePara
         count = MAX_VOICES;
     }
     bool     stolen = false;
-    uint32_t chosen = voice_to_allocate(count, note, &stolen);
+    uint32_t chosen = voice_to_allocate(tEngineIdx, count, note, &stolen);
 
     // THE KEY COUNT IS KEPT HERE, not in voice_start_note(), so that a stolen note held back for its
     // fade still counts as held the instant it arrived - otherwise a note-off inside those few
@@ -3695,15 +3678,13 @@ static void voice_note_on(int32_t note, uint8_t velocity, const tSoundEnginePara
         gVoice[chosen].gate          = false;
         return;
     }
-    voice_start_note(chosen, note, velocity, gVoice[chosen].gate, params);
+    voice_start_note(tEngineIdx, chosen, note, velocity, gVoice[chosen].gate, params);
 }
 
 // §15.3a - called once per sample from the render loop, beside the note queue. The instrument's
 // wait-for-the-DSP in one line: a stolen voice has had its gate taken down, and the note that took
 // it trigs once every envelope has run a tick with it down.
-static void start_pending_steals(const tSoundEngineParams * params) {
-    SE_LOCAL;
-
+static void start_pending_steals(SE_ARG, const tSoundEngineParams * params) {
     for (uint32_t v = 0; v < params->voiceCount; v++) {
         if (gVoice[v].stealWait == 0u) {
             continue;
@@ -3711,16 +3692,14 @@ static void start_pending_steals(const tSoundEngineParams * params) {
         gVoice[v].stealWait--;
 
         if (gVoice[v].stealWait == 0u) {
-            voice_start_note(v, gVoice[v].stealNote, gVoice[v].stealVelocity, gVoice[v].stealOverlap, params);
+            voice_start_note(tEngineIdx, v, gVoice[v].stealNote, gVoice[v].stealVelocity, gVoice[v].stealOverlap, params);
         }
     }
 }
 
 // A note-off names its key; -1 is all-notes-off. A released voice keeps its note and goes on
 // sounding its release at the pitch it was played at - unless §15.2 sends it back to a held key.
-static void voice_note_off(int32_t note, uint8_t release) {
-    SE_LOCAL;
-
+static void voice_note_off(SE_ARG, int32_t note, uint8_t release) {
     if (note < 0) {
         memset(gKeyHeld, 0, sizeof(gKeyHeld));
 
@@ -3743,7 +3722,7 @@ static void voice_note_off(int32_t note, uint8_t release) {
     gKeyHeld[note]            = 0;
     gKeyReleaseVelocity[note] = release;
 
-    int32_t highest = highest_key_held();
+    int32_t highest = highest_key_held(tEngineIdx);
     bool    mono    = atomic_load(&gEngineMono);
     bool    legato  = atomic_load(&gEngineLegato);
 
@@ -3780,7 +3759,7 @@ static void voice_note_off(int32_t note, uint8_t release) {
             voice->trigger++;
         }
         voice->note          = highest;
-        voice->row[eAxisKey] = key_row(highest);
+        voice->row[eAxisKey] = key_row(tEngineIdx, highest);
         voice->released      = 0;
         voice->fade          = 1.0;
         voice->age           = ++gVoiceClock;
@@ -3858,9 +3837,7 @@ uint32_t sound_engine_voices_sounding(void) {
 // empty. Called per sample, so a note lands on the sample it arrived rather than at the next buffer
 // boundary.
 // §26.3 - the pedal coming up releases every note it was holding
-static void sustain_pedal_follow(void) {
-    SE_LOCAL;
-
+static void sustain_pedal_follow(SE_ARG) {
     bool down = atomic_load(&gSustainPedal);
 
     if ((down == false) && (gSustainSeen == true)) {
@@ -3879,9 +3856,7 @@ static void sustain_pedal_follow(void) {
 
 // The steps in playing order: the keys sorted, repeated an octave up for each octave of Range;
 // Down from the top; Up/Down up then back without repeating either end; Random picks from Up's.
-static void arp_sort(void) {
-    SE_LOCAL;
-
+static void arp_sort(SE_ARG) {
     tArp *   arp  = &gArp;
     uint32_t keys = arp->keyCount;
     uint8_t  order[ARP_MAX_KEYS];
@@ -3926,14 +3901,12 @@ static void arp_sort(void) {
 }
 
 // The step due at this tick: the last note released, the next played at its key's own velocity
-static void arp_note_change(const tSoundEngineParams * params) {
-    SE_LOCAL;
-
+static void arp_note_change(SE_ARG, const tSoundEngineParams * params) {
     tArp *   arp  = &gArp;
     uint32_t step = 0;
 
     if (arp->playing) {
-        voice_note_off(arp->playingNote, ARP_RELEASE_VEL);
+        voice_note_off(tEngineIdx, arp->playingNote, ARP_RELEASE_VEL);
         arp->playing = false;
     }
 
@@ -3952,20 +3925,18 @@ static void arp_note_change(const tSoundEngineParams * params) {
     while (note > 127) {
         note -= 12;
     }
-    voice_note_on(note, arp->keyVelocity[arp->stepKey[step]], params);
+    voice_note_on(tEngineIdx, note, arp->keyVelocity[arp->stepKey[step]], params);
     arp->playing     = true;
     arp->playingNote = note;
 }
 
 // Every sample: follow the patch's On switch, then count master-clock ticks, 24 to a quarter note -
 // running or stopped, as the instrument does
-static void arp_clock(const tSoundEngineParams * params) {
-    SE_LOCAL;
-
+static void arp_clock(SE_ARG, const tSoundEngineParams * params) {
     tArp * arp = &gArp;
 
     if (params->arpOn != arp->running) {
-        voice_note_off(-1, ARP_RELEASE_VEL);
+        voice_note_off(tEngineIdx, -1, ARP_RELEASE_VEL);
         arp->playing  = false;
         arp->keyCount = 0u;
         arp->running  = params->arpOn;
@@ -3978,13 +3949,13 @@ static void arp_clock(const tSoundEngineParams * params) {
             }
         }
 
-        arp_sort();
+        arp_sort(tEngineIdx);
     }
 
     if ((arp->mode != params->arpMode) || (arp->range != params->arpRange)) {
         arp->mode  = params->arpMode;
         arp->range = params->arpRange;
-        arp_sort();
+        arp_sort(tEngineIdx);
     }
 
     if (!arp->running) {
@@ -4000,16 +3971,14 @@ static void arp_clock(const tSoundEngineParams * params) {
         arp->changeTick = ((arp->tick % rate) == 0u);
 
         if (arp->changeTick) {
-            arp_note_change(params);
+            arp_note_change(tEngineIdx, params);
         }
     }
 }
 
 // A key, while the arpeggiator runs: into its list, or out of it. The note sounding plays on to the
 // next step; a key into an empty list on a step boundary starts at once.
-static void arp_key(int32_t note, uint8_t velocity, bool on, const tSoundEngineParams * params) {
-    SE_LOCAL;
-
+static void arp_key(SE_ARG, int32_t note, uint8_t velocity, bool on, const tSoundEngineParams * params) {
     tArp * arp = &gArp;
 
     if (on) {
@@ -4024,11 +3993,11 @@ static void arp_key(int32_t note, uint8_t velocity, bool on, const tSoundEngineP
             arp->key[arp->keyCount]         = (uint8_t)note;
             arp->keyVelocity[arp->keyCount] = velocity;
             arp->keyCount++;
-            arp_sort();
+            arp_sort(tEngineIdx);
         }
 
         if (wasEmpty && arp->changeTick) {
-            arp_note_change(params);
+            arp_note_change(tEngineIdx, params);
         }
         return;
     }
@@ -4041,16 +4010,14 @@ static void arp_key(int32_t note, uint8_t velocity, bool on, const tSoundEngineP
             }
 
             arp->keyCount--;
-            arp_sort();
+            arp_sort(tEngineIdx);
             break;
         }
     }
 }
 
-static bool take_next_note_event(const tSoundEngineParams * params) {
-    SE_LOCAL;
-
-    sustain_pedal_follow();
+static bool take_next_note_event(SE_ARG, const tSoundEngineParams * params) {
+    sustain_pedal_follow(tEngineIdx);
 
     uint32_t write = atomic_load(&gNoteWrite);
     uint32_t slot  = 0;
@@ -4088,11 +4055,11 @@ static bool take_next_note_event(const tSoundEngineParams * params) {
     }
 
     if (gArp.running && (note >= 0) && (note < MIDI_KEY_COUNT)) {
-        arp_key(note, gNoteQueue[slot].velocity, on, params);
+        arp_key(tEngineIdx, note, gNoteQueue[slot].velocity, on, params);
     } else if (on) {
-        voice_note_on(note, gNoteQueue[slot].velocity, params);
+        voice_note_on(tEngineIdx, note, gNoteQueue[slot].velocity, params);
     } else {
-        voice_note_off(note, gNoteQueue[slot].velocity);
+        voice_note_off(tEngineIdx, note, gNoteQueue[slot].velocity);
     }
     gNoteRead++;
     return true;
@@ -5714,9 +5681,7 @@ static void eq_build(tEngineNode * node, tModule * module, uint32_t variation) {
 }
 
 // §11 - the shelves, then the peak; each adds its boost to what passes through.
-static double eq_step(uint32_t voice, uint32_t node, const tEngineNode * spec, double input) {
-    SE_LOCAL;
-
+static double eq_step(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode * spec, double input) {
     const tEqBands * eq     = &spec->eq;
     double *         state  = gLadder[voice][node];       // low shelf, high shelf, the peak's two
     double           signal = input * eq->inputLevel;
@@ -6120,9 +6085,7 @@ static bool node_runs_at_control_rate(const tModule * module, tNodeKind kind) {
 
 // notes §205 - parts whose per-sample words are the instrument's at 96 kHz: on an economy graph they step
 // twice a sample rather than run at half speed
-static bool node_steps_at_96k(const tModule * module, tNodeKind kind) {
-    SE_LOCAL;
-
+static bool node_steps_at_96k(SE_ARG, const tModule * module, tNodeKind kind) {
     if (gSampleRate >= ECONOMY_GRAPH_BELOW) {
         return false;
     }
@@ -6356,7 +6319,7 @@ static int32_t add_node(tSoundEngineParams * params, tModule * module, uint32_t 
     node->inCount     = inCount;
     node->select      = (kind == eNodeIn4Bus) ? in4BusFirst : 0u;
     node->ctlRate     = node_runs_at_control_rate(module, kind);
-    node->steps96     = node_steps_at_96k(module, kind);
+    node->steps96     = node_steps_at_96k(tEngineIdx, module, kind);
     {
         // counted back from the end, in the order input_connectors() appends them
         bool     oscKind     = ((kind == eNodeOsc) || (kind == eNodeOscShp));
@@ -6500,7 +6463,7 @@ static int32_t add_node(tSoundEngineParams * params, tModule * module, uint32_t 
                 node->reverbType = 0;
             }
             node->active     = (param_value(module, variation, REVERB_PARAM_ACTIVE) != 0.0);
-            reverb_build(node, node->reverbType, param_value(module, variation, REVERB_PARAM_TIME),
+            reverb_build(tEngineIdx, node, node->reverbType, param_value(module, variation, REVERB_PARAM_TIME),
                          param_value(module, variation, REVERB_PARAM_BRIGHT),
                          param_value(module, variation, REVERB_PARAM_DRYWET));
             break;
@@ -7891,9 +7854,7 @@ static bool rest_live_analysis(const tSoundEngineParams * p) {
     return false;
 }
 
-static void build_snapshot(tSoundEngineParams * out) {
-    SE_LOCAL;
-
+static void build_snapshot(SE_ARG, tSoundEngineParams * out) {
     static _Thread_local tSoundEngineParams snapshot;
     tModule *                               tapModule = NULL;
     uint32_t                                variation = 0;
@@ -8315,9 +8276,7 @@ static void build_pair_table(tPairTable * pair, const tSoundEngineParams * base,
 }
 
 // §26.2 - one axis's table. The nodes that move are the ones its full-amount build does not agree with.
-static void build_axis_table(tMorphAxis axis, const tSoundEngineParams * base, const tSoundEngineParams * probe) {
-    SE_LOCAL;
-
+static void build_axis_table(SE_ARG, tMorphAxis axis, const tSoundEngineParams * base, const tSoundEngineParams * probe) {
     tMorphTable * table     = &gVoiceMorphs.axis[axis];
     uint32_t      variation = gPatchDescr[engine_slot()].activeVariation;
     uint32_t      count     = 0;
@@ -8395,11 +8354,11 @@ static void update_from_patch_one(void) {
     // nothing else moved
     for (uint32_t axis = 0; axis < eAxisCount; axis++) {
         sBuildAxis[axis] = 1.0;
-        build_snapshot(&probe[axis]);
+        build_snapshot(tEngineIdx, &probe[axis]);
         sBuildAxis[axis] = 0.0;
     }
 
-    build_snapshot(&snapshot);
+    build_snapshot(tEngineIdx, &snapshot);
     cable_chain_index_end();
 
     // How many voices the audio thread may allocate. Published separately as well as in the snapshot
@@ -8431,7 +8390,7 @@ static void update_from_patch_one(void) {
 
         for (uint32_t axis = 0; axis < eAxisCount; axis++) {
             memcpy(&gAxisProbe[axis], &probe[axis], sizeof(tSoundEngineParams));
-            build_axis_table((tMorphAxis)axis, &snapshot, &probe[axis]);
+            build_axis_table(tEngineIdx, (tMorphAxis)axis, &snapshot, &probe[axis]);
         }
 
         // §26.2.2 - which nodes BOTH axes move. Only those need merging; a node one axis moves is
@@ -8478,9 +8437,13 @@ static void update_from_patch_one(void) {
 
         atomic_fetch_add(&gVoiceMorphsSeq, 1);
     }
-    atomic_fetch_add(&gParamsSeq, 1);    // now odd — a reader seeing this discards its copy
-    memcpy(&gParams, &snapshot, sizeof(snapshot));
-    atomic_fetch_add(&gParamsSeq, 1);    // even again, snapshot is whole
+
+    // notes §231 - unchanged, it is not republished, so the audio thread keeps the copy it has
+    if (changed == true) {
+        atomic_fetch_add(&gParamsSeq, 1);    // now odd — a reader seeing this discards its copy
+        memcpy(&gParams, &snapshot, sizeof(snapshot));
+        atomic_fetch_add(&gParamsSeq, 1);    // even again, snapshot is whole
+    }
     pthread_mutex_unlock(&gParamsWriteMutex);
     {
         bool sends = false;   // notes §224
@@ -8536,9 +8499,7 @@ void sound_engine_update_from_patch(void) {
 
 // §26.2 - audio thread: take the per-voice tables when new ones are whole, and use them only with
 // their own build. Only the cells in use are copied.
-static void refresh_voice_morphs(uint64_t build) {
-    SE_LOCAL;
-
+static void refresh_voice_morphs(SE_ARG, uint64_t build) {
     uint32_t seq = atomic_load(&gVoiceMorphsSeq);
 
     if ((seq != gVoiceMorphsSeen) && ((seq & 1u) == 0u)) {
@@ -8609,10 +8570,8 @@ static const tDxOperator * voice_morph_ops(SE_ARG, tMorphAxis axis, const tEngin
 
 // §26.2.2 - the merged nodes for one set of axis rows. `rows` is a voice's pair, or gLastRow for the
 // post-mix nodes, which follow the latest note.
-static void merge_nodes_for(const tSoundEngineParams * params, const uint8_t * rows,
+static void merge_nodes_for(SE_ARG, const tSoundEngineParams * params, const uint8_t * rows,
                             tEngineNode * outNode, tDxOperator(*outOps)[DX_OPERATORS]) {
-    SE_LOCAL;
-
     const tVoiceMorphs * morphs = &gVoiceMorphsAudio;
     const tMorphTable *  vel    = &morphs->axis[eAxisVelocity];
     const tMorphTable *  key    = &morphs->axis[eAxisKey];
@@ -8664,7 +8623,7 @@ static void merge_voice_nodes(uint32_t voice, const tSoundEngineParams * params)
     if ((gVoiceMorphsUsable == false) || (gVoiceMorphsAudio.mergedCount == 0u)) {
         return;
     }
-    merge_nodes_for(params, gVoice[voice].row, gMergedNode[voice], gMergedOps[voice]);
+    merge_nodes_for(tEngineIdx, params, gVoice[voice].row, gMergedNode[voice], gMergedOps[voice]);
 }
 
 static void merge_last_nodes(const tSoundEngineParams * params) {
@@ -8673,7 +8632,7 @@ static void merge_last_nodes(const tSoundEngineParams * params) {
     if ((gVoiceMorphsUsable == false) || (gVoiceMorphsAudio.mergedCount == 0u)) {
         return;
     }
-    merge_nodes_for(params, gLastRow, gMergedLast, gMergedLastOps);
+    merge_nodes_for(tEngineIdx, params, gLastRow, gMergedLast, gMergedLastOps);
 }
 
 // §26.2.2 - the node a voice plays where BOTH axes move it. Where only one does, or neither, the
@@ -8690,9 +8649,7 @@ static const tEngineNode * voice_spec_node(SE_ARG, const tEngineNode * base, uin
     return (byKey != base) ? byKey : byVel;
 }
 
-static const tDxOperator * voice_merged_ops(const tEngineNode * base, uint32_t n, uint32_t voice) {
-    SE_LOCAL;
-
+static const tDxOperator * voice_merged_ops(SE_ARG, const tEngineNode * base, uint32_t n, uint32_t voice) {
     if (gVoiceMorphsUsable == false) {
         return NULL;
     }
@@ -8707,9 +8664,7 @@ static const tDxOperator * voice_merged_ops(const tEngineNode * base, uint32_t n
 // Audio thread half of the seqlock. Returns the newest whole snapshot, or the last one it managed to
 // read cleanly if the UI thread happens to be publishing right now — one buffer of slightly stale
 // parameters is inaudible, and blocking here would not be.
-static const tSoundEngineParams * read_params(void) {
-    SE_LOCAL;
-
+static const tSoundEngineParams * read_params(SE_ARG) {
     uint32_t attempt = 0;
 
     for (attempt = 0; attempt < PARAMS_READ_ATTEMPTS; attempt++) {
@@ -8939,10 +8894,8 @@ static int32_t dly_sat(int64_t v) {
 // §24 - DelayA/DelayB: the tap in integer arithmetic, on half-scale 24-bit words.
 // The input and the last sample's feedback go into memory; the tap comes out through the LP and the
 // HP, and that filtered signal is both the wet output and what feeds back.
-static double delay_step(uint32_t line, double input, double fbModIn, double mixModIn, bool modLinked,
+static double delay_step(SE_ARG, uint32_t line, double input, double fbModIn, double mixModIn, bool modLinked,
                          const tEngineNode * spec) {
-    SE_LOCAL;
-
     if (line >= MAX_DELAY_LINES) {
         return input;
     }
@@ -9030,9 +8983,7 @@ static double delay_ring_lagrange(const float * mem, uint32_t written, double ba
 
 // §52 - DlySingleA/B: the input goes in, and comes out Time x step samples later; Time M adds
 // In x TimeMod dial steps.
-static double dly_single_step(uint32_t line, double input, double modIn, const tEngineNode * spec) {
-    SE_LOCAL;
-
+static double dly_single_step(SE_ARG, uint32_t line, double input, double modIn, const tEngineNode * spec) {
     if (line >= MAX_DELAY_LINES) {
         return input;
     }
@@ -9049,9 +9000,7 @@ static double dly_single_step(uint32_t line, double input, double modIn, const t
 
 // §65 - DlyStereo: DelayB's tap (§24) on two lines fed from the one input; each line's feedback is
 // FB x its own filtered tap plus X-FB x the other's.
-static void dly_stereo_step(const tEngineNode * spec, double input, double * outL, double * outR) {
-    SE_LOCAL;
-
+static void dly_stereo_step(SE_ARG, const tEngineNode * spec, double input, double * outL, double * outR) {
     uint32_t line    = spec->line;
 
     if (((line + 1u) >= MAX_DELAY_LINES) || (spec->active == false)) {   // bypassed: no work while off
@@ -9229,9 +9178,7 @@ static int32_t dial_mod_word(double dial) {
 // (2^16 at zero), times Freq x the KBT word; Spread + Spr x SpreadM (x4), floored at 0x30000. Then six
 // allpass stages carried in the accumulator, tapped after stage Notches + 1; the amount (FB + FM x FBM)
 // times Type's loop word feeds the tap back to the first stage, times its dry word mixes the input in.
-static double flt_phase_step(uint32_t voice, const tEngineNode * spec, double input, const double mods[4], double voicePitch) {
-    SE_LOCAL;
-
+static double flt_phase_step(SE_ARG, uint32_t voice, const tEngineNode * spec, double input, const double mods[4], double voicePitch) {
     if (spec->line >= MAX_FLTPHASE_LINES) {
         return input;
     }
@@ -9295,9 +9242,7 @@ static int32_t met_mod_word(int32_t base, double input, int32_t amount) {
 
 // §66 - MetNoise: six squares of amplitude 1/8 at fixed ratios to a squared Freq word, less 3/8; then
 // eight one-pole high-passes t = s + c1.x, s' = c0.t - c1.x, the last shifted up two.
-static double met_noise_step(uint32_t voice, const tEngineNode * spec, double freqMod, double colourMod) {
-    SE_LOCAL;
-
+static double met_noise_step(SE_ARG, uint32_t voice, const tEngineNode * spec, double freqMod, double colourMod) {
     static const int32_t kRatio[6] = {0x1e354, 0x28b44, 0x2d7b9, 0x362fd, 0x46666, 0x4aec3};
 
     if ((spec->line >= MAX_METNOISE_LINES) || (spec->active == false)) {   // off: no work while off
@@ -9533,9 +9478,7 @@ static double perc_clamp(double x) {
 // §40 - one sample of OscPerc, in DSP words until the end. A Trig edge (up through zero) strikes the
 // resonator at twice the Trig's level and restarts the phase; Punch doubles k until the phase saturates,
 // i.e. for the first half cycle; Click crossfades the resonator's two states.
-static double perc_step(uint32_t voice, uint32_t node, const tEngineNode * spec, double hz, double trigIn) {
-    SE_LOCAL;
-
+static double perc_step(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode * spec, double hz, double trigIn) {
     double * st    = gLadder[voice][node];
     double   scale = PERC_RATE / gSampleRate;
     double   inc   = 2.0 * hz / gSampleRate;
@@ -9643,9 +9586,7 @@ static double shaper_step(double input, double modulation, const tEngineNode * s
 #define OD_DRY         (5)
 #define OD_WET         (6)
 
-static double overdrive_step(uint32_t voice, uint32_t n, const tEngineNode * spec, double input, double modulation) {
-    SE_LOCAL;
-
+static double overdrive_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec, double input, double modulation) {
     double * st  = gLadder[voice][n];
     double   x   = overdrive_word_saturate(input / DSP_FULL_SCALE);
 
@@ -9680,9 +9621,7 @@ static double overdrive_step(uint32_t voice, uint32_t n, const tEngineNode * spe
 }
 
 // §18.3 - the time in samples, with a Time Mod input moving the dial by Mod x TimeMod steps
-static uint32_t pulse_time_samples(const tEngineNode * spec, double modIn) {
-    SE_LOCAL;
-
+static uint32_t pulse_time_samples(SE_ARG, const tEngineNode * spec, double modIn) {
     double seconds = spec->pulseSeconds;
 
     if (spec->in[1] >= 0) {
@@ -9696,11 +9635,9 @@ static uint32_t pulse_time_samples(const tEngineNode * spec, double modIn) {
 
 // notes §106 - gPulseCount is the samples since the rising edge plus one, 0 while idle, so a Time
 // Mod input moving during the pulse moves where it ends
-static double pulse_step(uint32_t voice, uint32_t node, double input, double modIn, const tEngineNode * spec) {
-    SE_LOCAL;
-
+static double pulse_step(SE_ARG, uint32_t voice, uint32_t node, double input, double modIn, const tEngineNode * spec) {
     double   prev    = gPulsePrev[voice][node];
-    uint32_t samples = pulse_time_samples(spec, modIn);
+    uint32_t samples = pulse_time_samples(tEngineIdx, spec, modIn);
 
     gPulsePrev[voice][node] = input;
 
@@ -9751,9 +9688,7 @@ static void chorus_reset(uint32_t line) {
 }
 
 // §19.1 - 4-point Lagrange; the sample just written is 0 ago, so the shortest delay is 1.
-static double chorus_read(uint32_t line, uint32_t ch, double delay) {
-    SE_LOCAL;
-
+static double chorus_read(SE_ARG, uint32_t line, uint32_t ch, double delay) {
     double   whole = fmin(fmax(floor(delay), 1.0), (double)(CHORUS_SAMPLES - 3));
     double   t     = fmin(fmax(delay - whole, 0.0), 1.0);
     uint32_t base  = gChorusWrite[line][ch] + CHORUS_SAMPLES - (uint32_t)whole;
@@ -9776,9 +9711,7 @@ static double chorus_quantise(double samples) {
 }
 
 // §19.1, §19.3 - one channel: two taps either side of the triangle, then the mix.
-static double chorus_tap(uint32_t line, uint32_t ch, double input, int32_t phase, double amount) {
-    SE_LOCAL;
-
+static double chorus_tap(SE_ARG, uint32_t line, uint32_t ch, double input, int32_t phase, double amount) {
     double u     = fabs((double)phase / (double)CHORUS_PHASE_HALF);
     double scale = gSampleRate / CHORUS_TAP_RATE_HZ;
     double tap1  = chorus_quantise(CHORUS_TAP1_MAX - (CHORUS_TAP1_SPAN * u)) * scale;
@@ -9788,7 +9721,7 @@ static double chorus_tap(uint32_t line, uint32_t ch, double input, int32_t phase
 
     gChorusLine[line][ch][gChorusWrite[line][ch]] = (float)(fixed ? fixed_word(input) : input);
 
-    double wet   = chorus_read(line, ch, tap1) + chorus_read(line, ch, tap2);
+    double wet   = chorus_read(tEngineIdx, line, ch, tap1) + chorus_read(tEngineIdx, line, ch, tap2);
     double out   = (input * (1.0 - (0.5 * amount))) + (wet * 0.5 * amount);
 
     gChorusWrite[line][ch]                        = (gChorusWrite[line][ch] + 1u) % CHORUS_SAMPLES;
@@ -9796,14 +9729,12 @@ static double chorus_tap(uint32_t line, uint32_t ch, double input, int32_t phase
 }
 
 // §19.2 - the right channel reads the LFO a quarter cycle on; the LFO steps at CHORUS_TICK_HZ.
-static void chorus_step(uint32_t line, double input, double detune, double amount,
+static void chorus_step(SE_ARG, uint32_t line, double input, double detune, double amount,
                         double * outLeft, double * outRight) {
-    SE_LOCAL;
-
     int32_t phase = gChorusPhase[line];
 
-    *outLeft           = chorus_tap(line, 0, input, phase, amount);
-    *outRight          = chorus_tap(line, 1, input, chorus_sign24((uint32_t)phase + (CHORUS_PHASE_HALF / 2)), amount);
+    *outLeft           = chorus_tap(tEngineIdx, line, 0, input, phase, amount);
+    *outRight          = chorus_tap(tEngineIdx, line, 1, input, chorus_sign24((uint32_t)phase + (CHORUS_PHASE_HALF / 2)), amount);
 
     // The instrument steps it after the taps, on the first sample and every fourth after.
 
@@ -9909,10 +9840,8 @@ static void comp_words(tEngineNode * node, double thrDial, double ratioDial, dou
 // and the larger of the two back through the gain table, then the make-up gain.
 // §25.2 - one detector and one gain for both channels; the detector hears the larger of L and R, or the
 // side-chain when its switch is on. Returns L and writes R.
-static double compress_step(uint32_t voice, uint32_t node, double inputL, double inputR, double sideChain,
+static double compress_step(SE_ARG, uint32_t voice, uint32_t node, double inputL, double inputR, double sideChain,
                             const tEngineNode * spec, double * outputR) {
-    SE_LOCAL;
-
     int32_t  in     = dly_sat((int64_t)floor(inputL * 2097152.0));
     int32_t  inR    = dly_sat((int64_t)floor(inputR * 2097152.0));
     int32_t  sc     = dly_sat((int64_t)floor(sideChain * 2097152.0));
@@ -10005,9 +9934,7 @@ static double rv_word(double v) {
 }
 
 // §20 - one sample of the instrument's reverb network: every read first, then every write.
-static void reverb_step(double inLeft, double inRight, const tEngineNode * spec, double * outLeft, double * outRight) {
-    SE_LOCAL;
-
+static void reverb_step(SE_ARG, double inLeft, double inRight, const tEngineNode * spec, double * outLeft, double * outRight) {
     inLeft   = rv_word(inLeft);
     inRight  = rv_word(inRight);
     double          input                = rv_word((inLeft + inRight) / 2.0); // §20.1 - the network hears the two averaged
@@ -10020,7 +9947,7 @@ static void reverb_step(double inLeft, double inRight, const tEngineNode * spec,
     }
     const int32_t * p                    = spec->rvPos;
     const double *  y                    = spec->rvY;
-    double          rate                 = (gSampleRate * (double)rv_steps()) / RV_BASE_RATE;
+    double          rate                 = (gSampleRate * (double)rv_steps(tEngineIdx)) / RV_BASE_RATE;
     uint32_t        cur                  = gRvCur;
 
 #define RVR(o)       ((double)gRvRing[(cur + (uint32_t)(o)) & (RV_RING - 1u)])
@@ -10138,7 +10065,7 @@ void sound_engine_render_reverb_ir(double deviceRate, uint32_t type, uint32_t ti
 
     memset(&node, 0, sizeof(node));
     node.reverbType   = type;
-    reverb_build(&node, type, (double)timeValue, (double)brightValue, 127.0);   // fully wet
+    reverb_build(tEngineIdx, &node, type, (double)timeValue, (double)brightValue, 127.0);   // fully wet
     memset(gRvRing, 0, sizeof(gRvRing));
     gRvCur            = 0;
     gRvPhase          = 0.0;
@@ -10148,7 +10075,7 @@ void sound_engine_render_reverb_ir(double deviceRate, uint32_t type, uint32_t ti
         double wetL = 0.0;
         double wetR = 0.0;
 
-        reverb_step((i == 0) ? 1.0 : 0.0, (i == 0) ? 1.0 : 0.0, &node, &wetL, &wetR);
+        reverb_step(tEngineIdx, (i == 0) ? 1.0 : 0.0, (i == 0) ? 1.0 : 0.0, &node, &wetL, &wetR);
         out[(i * 2) + 0] = (float)wetL;
         out[(i * 2) + 1] = (float)wetR;
     }
@@ -10216,6 +10143,8 @@ void sound_engine_render_chorus(double deviceRate, uint32_t detuneValue, uint32_
         chorus_reset(i);
     }
 
+    SE_LOCAL;
+
     double depth  = (double)detuneValue;
     double amount = dial_fraction((double)amountValue);
 
@@ -10223,7 +10152,7 @@ void sound_engine_render_chorus(double deviceRate, uint32_t detuneValue, uint32_
         double l = 0.0;
         double r = 0.0;
 
-        chorus_step(0, (double)in[i], depth, amount, &l, &r);
+        chorus_step(tEngineIdx, 0, (double)in[i], depth, amount, &l, &r);
         out[(i * 2) + 0] = (float)l;
         out[(i * 2) + 1] = (float)r;
     }
@@ -10300,9 +10229,7 @@ static double phaser_word(double x, bool fixed) {
     return fixed ? (floor(x * DSP_WORD_SCALE) / DSP_WORD_SCALE) : x;
 }
 
-static double phaser_step(uint32_t voice, uint32_t n, const tEngineNode * spec, double input) {
-    SE_LOCAL;
-
+static double phaser_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec, double input) {
     if (spec->active == false) {
         return phaser_sat(input / 4.0) * 4.0;   // bypassed: no work while off
     }
@@ -10373,10 +10300,8 @@ static double phaser_step(uint32_t voice, uint32_t n, const tEngineNode * spec, 
 // every formant by Freq in semitones, and hands four (damping, frequency, gain) triples to the audio
 // part: four resonators on the one input, summing the first's low-pass and the others' band-pass.
 // State in gLadder: band-pass then low-pass, per formant.
-static double fltvoice_step(uint32_t voice, uint32_t n, const tEngineNode * spec, double input, double vowelIn,
+static double fltvoice_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec, double input, double vowelIn,
                             double freqIn) {
-    SE_LOCAL;
-
     double *        st   = gLadder[voice][n];
     double          in   = phaser_sat(input / 4.0);
     double          pos  = phaser_sat(((spec->constant >= 127.0) ? 1.0 : ((spec->constant - 64.0) / 64.0))
@@ -10841,9 +10766,7 @@ static void clkgen_tick(tClkGenState * st, const tClkGenConfig * cfg, int32_t rs
     st->out[0] = seq_sat(tick);      // 1/96
 }
 
-static void freqshift_step(uint32_t voice, const tEngineNode * spec, double input, double modIn, double * down, double * up) {
-    SE_LOCAL;
-
+static void freqshift_step(SE_ARG, uint32_t voice, const tEngineNode * spec, double input, double modIn, double * down, double * up) {
     if ((spec->line >= MAX_FREQSHIFT_LINES) || (spec->active == false)) {
         *down = input;
         *up   = input;
@@ -10886,9 +10809,7 @@ static void freqshift_step(uint32_t voice, const tEngineNode * spec, double inpu
 
 static double osc_corner(double distance, double inc96, double squareLimit);
 
-static double osc_pm_step(uint32_t voice, uint32_t n, const tEngineNode * spec, double hz, double phaseMod, bool sync) {
-    SE_LOCAL;
-
+static double osc_pm_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec, double hz, double phaseMod, bool sync) {
     if (sync == true) {    // §6.6 - the accumulator restarts from the sync word, then takes this sample's step
         gPhase[voice][n] = OSC_PM_SYNC_PHASE;
     }
@@ -10963,9 +10884,7 @@ static double flt_clip4(double v) {
 }
 
 // §22.1 - FltLP's and FltHP's coefficient: the dial's sin(pi f/fs), times what the modulation adds.
-static double flt_stage_half(double dial, double shiftSemitones) {
-    SE_LOCAL;
-
+static double flt_stage_half(SE_ARG, double dial, double shiftSemitones) {
     return fmin(1.0, sin((M_PI * flt_cutoff_hz(dial)) / gSampleRate) * exp2(shiftSemitones / 12.0));
 }
 
@@ -11073,9 +10992,7 @@ static double oscnoise_word(double v) {
 
 // §8 - LFSR noise, a one-pole tilt, then three gain-compensated Chamberlin band-passes at the pitch,
 // all in words (a fraction of the 24-bit word, which saturates at +-1)
-static double oscnoise_step(uint32_t voice, uint32_t node, double hz, double width) {
-    SE_LOCAL;
-
+static double oscnoise_step(SE_ARG, uint32_t voice, uint32_t node, double hz, double width) {
     double * st    = gOscNoiseState[voice][node];     // tilt, then (input before, low, band) per section
     uint32_t lfsr  = (gNoiseSeed[voice][node] & 0xFFFFFFu) << 1;
     double   pole  = pow(OSCNOISE_TILT_POLE, OSC_INSTRUMENT_RATE / gSampleRate);
@@ -11124,9 +11041,7 @@ static double fltclassic_q(double v) {
 // §21.1 - a clipped cubic into four one-pole stages, the middle two with a zero; the resonance
 // comes from the fourth whatever the slope taps. §21.4 - in the instrument's arithmetic: one running
 // sum, each stored value rounded down, so a silent filter stays silent until something rings it.
-static double classic_filter(double * state, double input, double cutoff, double resDial, uint32_t tapStage) {
-    SE_LOCAL;
-
+static double classic_filter(SE_ARG, double * state, double input, double cutoff, double resDial, uint32_t tapStage) {
     double a   = fmin((M_PI * cutoff) / gSampleRate, FLTCLASSIC_A_MAX);
     double p   = fltclassic_q(fmax(0.0, 1.0 - (2.0 * a) + (2.0 * a * a) - ((4.0 / 3.0) * a * a * a)));
     double z   = FLTCLASSIC_ZERO_BASE + fltclassic_q(FLTCLASSIC_ZERO_SLOPE * fmin(1.0 - (1.0 / FLTCLASSIC_Q23), 2.0 * p));
@@ -11212,9 +11127,7 @@ static int32_t dx_rate_offset(const tDxOperator * op, int32_t noteWord) {
 
 // §14.2 - one tick of an Operator's envelope: the log level steps towards the segment's target and,
 // landing on it, moves on to the next segment. A holding segment never lands.
-static void dx_envelope_tick(uint32_t voice, uint32_t slot, const tDxOperator * op, int64_t offset, int32_t rateOffset) {
-    SE_LOCAL;
-
+static void dx_envelope_tick(SE_ARG, uint32_t voice, uint32_t slot, const tDxOperator * op, int64_t offset, int32_t rateOffset) {
     uint32_t seg   = gDxEnvStage[voice][slot];
     int64_t  level = gDxLevel[voice][slot];
     bool     hold  = (seg == (uint32_t)eDxHold) || (seg == (uint32_t)eDxIdle);
@@ -11278,10 +11191,8 @@ static double dx_jack(const tEngineNode * spec, double value[][NODE_OUTPUTS], co
     return (leg >= 0) ? signal_in(spec, value, (uint32_t)leg) : unpatched;
 }
 
-static double dx_step(uint32_t voice, uint32_t node, const tEngineNode * spec, const tDxOperator * ops, double voicePitch,
+static double dx_step(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode * spec, const tDxOperator * ops, double voicePitch,
                       double value[][NODE_OUTPUTS]) {
-    SE_LOCAL;
-
     const tDxAlgorithm * alg               = dx_algorithm(spec->dxAlgorithm);
     double               out[DX_OPERATORS] = {0.0};
     double               mix               = 0.0;
@@ -11326,7 +11237,7 @@ static double dx_step(uint32_t voice, uint32_t node, const tEngineNode * spec, c
                 gDxEnvStage[voice][slot] = eDxIdle;
             }
             // §14.2 - the level steps first; then a gate edge or a gate down moves the segment
-            dx_envelope_tick(voice, slot, op, dx_level_offset(op, noteWord, velIndex), dx_rate_offset(op, noteWord));
+            dx_envelope_tick(tEngineIdx, voice, slot, op, dx_level_offset(op, noteWord, velIndex), dx_rate_offset(op, noteWord));
 
             if (strike == true) {
                 gDxEnvStage[voice][slot] = eDxRise1;
@@ -11380,9 +11291,7 @@ static double dx_step(uint32_t voice, uint32_t node, const tEngineNode * spec, c
 }
 
 // True while any of the router's Operators holds a level above silence, or the key is down.
-static bool dx_voice_sounding(const tSoundEngineParams * params, const tEngineNode * spec, uint32_t voice) {
-    SE_LOCAL;
-
+static bool dx_voice_sounding(SE_ARG, const tSoundEngineParams * params, const tEngineNode * spec, uint32_t voice) {
     for (uint32_t k = 0; k < DX_OPERATORS; k++) {
         uint32_t slot = spec->dxBase + k;
 
@@ -11465,9 +11374,7 @@ static int32_t sat24(int64_t value) {
 
 // §17.11 - EnvMulti, one tick in 24-bit words. state: the segment's progress, the level it
 // started from, the segment last ticked (+1, 0 for none) and the gate last seen.
-static double envmulti_step(uint32_t voice, uint32_t node, const tEngineNode * spec, bool gate) {
-    SE_LOCAL;
-
+static double envmulti_step(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode * spec, bool gate) {
     if (gEnvTick[voice][node] <= 0.0) {
         double * state  = gLadder[voice][node];
         int32_t  level  = gEnvQ[voice][node];
@@ -11522,12 +11429,10 @@ static double envmulti_step(uint32_t voice, uint32_t node, const tEngineNode * s
     return gEnvLevel[voice][node];
 }
 
-static double envelope_step(uint32_t voice, uint32_t node, const tEngineNode * spec, bool gate,
+static double envelope_step(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode * spec, bool gate,
                             double value[][NODE_OUTPUTS]) {
-    SE_LOCAL;
-
     if (spec->envMulti == true) {
-        return envmulti_step(voice, node, spec, gate);
+        return envmulti_step(tEngineIdx, voice, node, spec, gate);
     }
 
     // §17.3 - the segments step at the envelope tick, and the level holds between ticks.
@@ -11652,9 +11557,7 @@ static double oscdual_sub(double * state, double phase, double inc96, bool soft)
 }
 
 // §12.2 - pulsePosition is the PW dial with its input added; state[5] is where the saw sits
-static double oscdual_wave(uint32_t voice, uint32_t node, const tEngineNode * spec, double phase, double inc96, double pulsePosition) {
-    SE_LOCAL;
-
+static double oscdual_wave(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode * spec, double phase, double inc96, double pulsePosition) {
     double * state = gLadder[voice][node];
     double   edge  = fmin(OSC_EDGE_SAMPLES * inc96, 0.5);
     double   low   = 0.5 * (1.0 - pulsePosition);
@@ -11696,7 +11599,7 @@ static double osc_offset_pulse(double phase, double edge, double offset) {
 }
 
 // dt is the phase step per call, inc96 the step per 96 kHz sample (§6.3)
-static double osc_waveform(uint32_t voice, uint32_t node, const tEngineNode * spec, double phase, double dt,
+static double osc_waveform(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode * spec, double phase, double dt,
                            double inc96, double shape) {
     double edge = fmin(OSC_EDGE_SAMPLES * inc96, 0.5);
 
@@ -11736,7 +11639,7 @@ static double osc_waveform(uint32_t voice, uint32_t node, const tEngineNode * sp
         }
         case eOscWaveDual:
         {
-            return oscdual_wave(voice, node, spec, phase, inc96, shape);
+            return oscdual_wave(tEngineIdx, voice, node, spec, phase, inc96, shape);
         }
         default:
         {
@@ -11775,9 +11678,8 @@ static double osc_fm_hz(const tEngineNode * spec, double frequency, double fmIn)
     return fmin(fmax(deviation, -FM_MAX_DEVIATION_HZ), FM_MAX_DEVIATION_HZ);
 }
 
-static double oscillator_step(uint32_t voice, uint32_t node, const tEngineNode * spec, double voicePitch,
+static double oscillator_step(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode * spec, double voicePitch,
                               double pitchDirect, double pitchVar, double shape, bool sync, double fmIn) {
-    SE_LOCAL;
     double   frequency = 0.0;
     double   dt        = 0.0;
     double   sum       = 0.0;
@@ -11805,7 +11707,7 @@ static double oscillator_step(uint32_t voice, uint32_t node, const tEngineNode *
             phase               = fmod(OSC_SYNC_PHASE + fabs(dt), 1.0);
             gPhase[voice][node] = phase;
         }
-        sum = osc_waveform(voice, node, spec, phase, dt, inc96, shape);
+        sum = osc_waveform(tEngineIdx, voice, node, spec, phase, dt, inc96, shape);
     } else {
         dt = frequency / (gSampleRate * (double)gOscOversample);
 
@@ -11816,7 +11718,7 @@ static double oscillator_step(uint32_t voice, uint32_t node, const tEngineNode *
                 phase               = fmod(OSC_SYNC_PHASE + fabs(dt), 1.0);
                 gPhase[voice][node] = phase;
             }
-            gOscHistory[voice][node][gOscHistoryPos[voice][node]] = (float)osc_waveform(voice, node, spec, phase, dt, inc96, shape);
+            gOscHistory[voice][node][gOscHistoryPos[voice][node]] = (float)osc_waveform(tEngineIdx, voice, node, spec, phase, dt, inc96, shape);
             gOscHistoryPos[voice][node]                           = (gOscHistoryPos[voice][node] + 1) % OSC_DECIMATE_TAPS;
         }
 
@@ -11878,9 +11780,7 @@ static int32_t lfo_random_draw(int32_t seed) {
 
 // §28.3 - RndSt and Rnd: a draw as the phase rises through its middle, the step going half way to
 // it, and Rnd following the steps through a two-pole smoother at the LFO's own rate
-static double lfo_random_wave(uint32_t voice, uint32_t node, const tEngineNode * spec, double phase, double rateHz) {
-    SE_LOCAL;
-
+static double lfo_random_wave(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode * spec, double phase, double rateHz) {
     if ((gLfoLastPhase[voice][node] <= 0.5) && (phase > 0.5)) {
         gLfoSeed[voice][node]  = lfo_random_draw(gLfoSeed[voice][node]);
         gLfoStep[voice][node] += (int32_t)floor((double)(gLfoSeed[voice][node] - gLfoStep[voice][node]) / 2.0);
@@ -11964,10 +11864,8 @@ static double lfo_shp_wave(uint32_t wave, double cycles, double shape) {
     return out;
 }
 
-static double lfo_step(uint32_t voice, uint32_t node, const tEngineNode * spec, double rateHz,
+static double lfo_step(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode * spec, double rateHz,
                        double readOffset, double shapeNow) {
-    SE_LOCAL;
-
     double counter = (spec->lfoMono == true) ? gLfoMonoPhase[node]
                                              : advance_phase(&gPhase[voice][node], rateHz / gSampleRate);
     double phase   = counter + readOffset;    // §28.4 - the waves read ahead of the counter
@@ -12002,7 +11900,7 @@ static double lfo_step(uint32_t voice, uint32_t node, const tEngineNode * spec, 
             case 4:
             case 5:
             {
-                wave = lfo_random_wave(voice, node, spec, counter, rateHz);
+                wave = lfo_random_wave(tEngineIdx, voice, node, spec, counter, rateHz);
                 break;
             }
             default:
@@ -12177,10 +12075,8 @@ double sound_engine_fltvoice_magnitude(const tParam * p, double hz) {
 }
 
 // §10.2 - LP, BP and HP into the node's three legs.
-static void fltmulti_step(uint32_t voice, uint32_t node, const tEngineNode * spec, double input, double pitchVar,
+static void fltmulti_step(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode * spec, double input, double pitchVar,
                           double pitchDirect, double voicePitch, double cutoffParam, double resonance, double legs[3]) {
-    SE_LOCAL;
-
     double   control   = cutoffParam + ((pitchDirect + (pitchVar * spec->modAmount)) * PITCH_MOD_SEMITONES);
 
     if ((spec->fltKbt > 0.0) && (voicePitch >= 0.0)) {
@@ -12293,10 +12189,8 @@ static double dsp_saturate(double value) {
 
 // §13.4 - the comb: the line takes half the levelled input plus c x the last tap, and the
 // output is twice b x that input plus the tap, every word saturated.
-static double fltcomb_step(uint32_t voice, const tEngineNode * spec, double input, double pitchVar, double pitchDirect,
+static double fltcomb_step(SE_ARG, uint32_t voice, const tEngineNode * spec, double input, double pitchVar, double pitchDirect,
                            double voicePitch, double cutoffParam, double fbModInput) {
-    SE_LOCAL;
-
     const tCombShape * shape    = flt_comb_shape(spec->combType);
     float *            line     = gCombLine[voice][spec->line];
     uint32_t *         write    = &gCombWrite[voice][spec->line];
@@ -12319,13 +12213,11 @@ static double fltcomb_step(uint32_t voice, const tEngineNode * spec, double inpu
     return dsp_saturate(2.0 * ((dsp_saturate(shape->feedForward * g) * levelled) + tap));
 }
 
-static double filter_step(uint32_t voice, uint32_t node, const tEngineNode * spec, double input, double mod, double pitchDirect, double voicePitch,
+static double filter_step(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode * spec, double input, double mod, double pitchDirect, double voicePitch,
                           double cutoffParam, double resonance, double fmIn, double resIn) {
-    SE_LOCAL;
-
-    double control = cutoffParam;
-    double cutoff  = 0.0;
-    double g       = 0.0;
+    double control   = cutoffParam;
+    double cutoff    = 0.0;
+    double g         = 0.0;
 
     if (spec->active == false) {
         return input;    // a bypassed filter passes its input straight through
@@ -12341,7 +12233,7 @@ static double filter_step(uint32_t voice, uint32_t node, const tEngineNode * spe
         control += (voicePitch - KBT_REFERENCE_NOTE) * spec->fltKbt;
     }
     control += pitchDirect * PITCH_MOD_SEMITONES;    // §21.3 - zero for every filter but FltClassic
-    double shift   = control - cutoffParam;          // §22.1 - what the modulation adds, before the clamp
+    double shift     = control - cutoffParam;        // §22.1 - what the modulation adds, before the clamp
 
     if (control < FLT_CONTROL_MIN) {
         control = FLT_CONTROL_MIN;
@@ -12350,23 +12242,31 @@ static double filter_step(uint32_t voice, uint32_t node, const tEngineNode * spe
     if (control > FLT_CONTROL_MAX) {
         control = FLT_CONTROL_MAX;
     }
-    cutoff   = flt_cutoff_hz(control);
+    // notes §231 - FltNord and, outside the legacy filters, FltLP and FltHP work from the control itself:
+    // the hertz and the ladder's coefficient are for the others only.
+    bool   stageOnly = (spec->topology == eFilterTopologyNord)
+                       || (  ((spec->topology == eFilterTopologyCascadeLP) || (spec->topology == eFilterTopologyCascadeHP))
+                          && (engine_filter_legacy() == false));
 
-    // Nyquist guard. With the control clamp above this cannot bite at any normal device rate — the
-    // top of the dial is 21.1 kHz against an engine running at 96 kHz — so it is a guard against an
-    // unusually low device rate, not part of the instrument's behaviour.
-    if (cutoff > (gSampleRate * 0.45)) {
-        cutoff = gSampleRate * 0.45;
-    }
+    if (stageOnly == false) {
+        cutoff = flt_cutoff_hz(control);
 
-    if (cutoff < 1.0) {
-        cutoff = 1.0;
-    }
-    g        = 1.0 - exp(-2.0 * M_PI * cutoff / gSampleRate);
+        // Nyquist guard. With the control clamp above this cannot bite at any normal device rate — the
+        // top of the dial is 21.1 kHz against an engine running at 96 kHz — so it is a guard against an
+        // unusually low device rate, not part of the instrument's behaviour.
+        if (cutoff > (gSampleRate * 0.45)) {
+            cutoff = gSampleRate * 0.45;
+        }
 
-    // notes §162
-    if (g > LADDER_MAX_G) {
-        g = LADDER_MAX_G;
+        if (cutoff < 1.0) {
+            cutoff = 1.0;
+        }
+        g      = 1.0 - exp(-2.0 * M_PI * cutoff / gSampleRate);
+
+        // notes §162
+        if (g > LADDER_MAX_G) {
+            g = LADDER_MAX_G;
+        }
     }
     // notes §163
 #define LADDER_K_MAX    (4.3)
@@ -12377,24 +12277,24 @@ static double filter_step(uint32_t voice, uint32_t node, const tEngineNode * spe
             if (engine_filter_legacy()) {
                 return cascade_hp_filter(gLadder[voice][node], input, g, spec->tapStage + 1u);
             }
-            return flt_hp_stages(gLadder[voice][node], input, flt_stage_half(cutoffParam, shift), spec->tapStage + 1u);
+            return flt_hp_stages(gLadder[voice][node], input, flt_stage_half(tEngineIdx, cutoffParam, shift), spec->tapStage + 1u);
         }
         case eFilterTopologyCascadeLP:
         {
             if (engine_filter_legacy()) {
                 return ladder_filter(gLadder[voice][node], input, g, 0.0, spec->tapStage);
             }
-            return flt_lp_stages(gLadder[voice][node], input, flt_stage_half(cutoffParam, shift), spec->tapStage + 1u);
+            return flt_lp_stages(gLadder[voice][node], input, flt_stage_half(tEngineIdx, cutoffParam, shift), spec->tapStage + 1u);
         }
         case eFilterTopologyNord:
         {
-            return nord_filter(gLadder[voice][node], input, flt_stage_half(cutoffParam, shift), resonance * 127.0,
+            return nord_filter(gLadder[voice][node], input, flt_stage_half(tEngineIdx, cutoffParam, shift), resonance * 127.0,
                                spec->fltShape, spec->tapStage >= 2u, spec->fltGainComp,
                                spec->fltFmAmount * fmIn, spec->fltResModAmount * resIn);
         }
         case eFilterTopologyClassic:
         {
-            return classic_filter(gLadder[voice][node], input, cutoff, resonance * 127.0, spec->tapStage);
+            return classic_filter(tEngineIdx, gLadder[voice][node], input, cutoff, resonance * 127.0, spec->tapStage);
         }
         case eFilterTopologyBiquad:
         {
@@ -12413,8 +12313,9 @@ static double filter_step(uint32_t voice, uint32_t node, const tEngineNode * spe
 
 // notes §165
 // §1.1 - one module's two legs through its peak follower, published for the canvas. notes §191
-static void meter_node(const tEngineNode * spec, uint32_t n, double left, double right) {
-    switch (spec->kind) {
+// §1.1 - the module kinds that draw a meter; tested at the call, which runs for every module every sample
+static inline bool node_metered(tNodeKind kind) {
+    switch (kind) {
         case eNodeMix:
         case eNodeMixStereo:
         case eNodeFxIn:
@@ -12425,15 +12326,16 @@ static void meter_node(const tEngineNode * spec, uint32_t n, double left, double
         case eNodeFltPhase:
         case eNodeFltVoice:
         {
-            break;
+            return true;
         }
         default:
         {
-            return;     // before SE_LOCAL: this is called for every Voice Area module, every sample
+            return false;
         }
     }
-    SE_LOCAL;
+}
 
+static void meter_node(SE_ARG, const tEngineNode * spec, uint32_t n, double left, double right) {
     // BOTH LEGS, because a stereo module draws two meters and feeding only the left would
     // leave the right showing whatever the instrument last sent - which is worse than
     // showing nothing, because it looks live and is not.
@@ -12546,9 +12448,7 @@ static double env_output(const tEngineNode * spec, double level) {
 
 // §26 - the Keyboard module's outputs, in its connector order. One unit a semitone about E4 for the
 // two pitches, full scale for the gate, and the velocities through the curves.
-static void keyboard_step(uint32_t voice, double voicePitch, double * out) {
-    SE_LOCAL;
-
+static void keyboard_step(SE_ARG, uint32_t voice, double voicePitch, double * out) {
     const tVoice * v   = &gVoice[voice];
     double         lin = (double)v->velocity / 127.0;
 
@@ -12567,10 +12467,8 @@ static void keyboard_step(uint32_t voice, double voicePitch, double * out) {
 // from zero, which is what `primed` is for.
 #define GLIDE_PREV_ON    (1u)    // gLogicPrev bit: Glide On as the part saw it last
 
-static double glide_step(uint32_t voice, uint32_t node, double input, double gateIn,
+static double glide_step(SE_ARG, uint32_t voice, uint32_t node, double input, double gateIn,
                          const tEngineNode * spec) {
-    SE_LOCAL;
-
     double current = gGlideOut[voice][node];
     // The button, unless something is patched into Glide On, which then decides. §38 - a logic
     // input is HIGH whenever it is above zero, which is how the G2 tests
@@ -12667,9 +12565,7 @@ static void lev_conv_range(bool isOut, uint32_t type, double * lo, double * hi) 
 
 // §35 - which key MonoKey reports, or -1 with nothing held. Shared by every voice, so it reads the
 // keys the engine holds rather than anything belonging to one voice.
-static int32_t mono_key_note(uint32_t priority, uint32_t voice) {
-    SE_LOCAL;
-
+static int32_t mono_key_note(SE_ARG, uint32_t priority, uint32_t voice) {
     if (priority == 1u) {            // Lo
         for (int32_t k = 0; k < MIDI_KEY_COUNT; k++) {
             if (gKeyHeld[k] > 0u) {
@@ -12819,9 +12715,7 @@ static double random_level_shift(const tEngineNode * spec, double value) {
     return (spec->polarity == 0u) ? value : ((spec->polarity == 1u) ? (0.5 + (0.5 * value)) : (-0.5 + (0.5 * value)));
 }
 
-static double random_a_step(double state[4], uint32_t * seed, double * phase, const tEngineNode * spec, double rateHz) {
-    SE_LOCAL;
-
+static double random_a_step(SE_ARG, double state[4], uint32_t * seed, double * phase, const tEngineNode * spec, double rateHz) {
     double inc  = rateHz / gSampleRate;
     double prev = *phase;
     double cur  = advance_phase(phase, inc);
@@ -12844,10 +12738,8 @@ static double random_a_step(double state[4], uint32_t * seed, double * phase, co
 
 // §64 - RndClkA: a draw on each rising clock edge, with no glide. Rst reloads the generator from Seed
 // and clears the one-pole. state: gLadder 0-1 as random_draw(); gPulseCount says it has started.
-static double rnd_clk_a_step(uint32_t voice, uint32_t n, const tEngineNode * spec, double clock, double rst, double seedIn,
+static double rnd_clk_a_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec, double clock, double rst, double seedIn,
                              const double * stepModIn) {
-    SE_LOCAL;
-
     double * st   = gLadder[voice][n];
     uint8_t  prev = gLogicPrev[voice][n];
     bool     clk  = logic_high(clock);
@@ -12886,10 +12778,8 @@ static double rnd_clk_a_step(uint32_t voice, uint32_t n, const tEngineNode * spe
 
 // §64 - RndTrig: on each rising clock edge a draw decides whether this pulse passes (below the
 // threshold, probability Density / 128); a passed pulse is held HIGH while the clock stays high.
-static double rnd_trig_step(uint32_t voice, uint32_t n, const tEngineNode * spec, double clock, double rst, double seedIn,
+static double rnd_trig_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec, double clock, double rst, double seedIn,
                             double probIn) {
-    SE_LOCAL;
-
     uint8_t  prev = gLogicPrev[voice][n];
     bool     clk  = logic_high(clock);
     bool     res  = logic_high(rst);
@@ -12925,9 +12815,7 @@ static double rnd_trig_step(uint32_t voice, uint32_t n, const tEngineNode * spec
 
 // §69.7 - DlyClock: each rising Clk writes In and outputs what was written `select` clocks before it;
 // the output holds between clocks. state: gLadder[0] the output.
-static double dly_clock_step(uint32_t voice, uint32_t n, const tEngineNode * spec, double input, double clock) {
-    SE_LOCAL;
-
+static double dly_clock_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec, double input, double clock) {
     bool     clk = (clock > 0.0);
     double * out = &gLadder[voice][n][0];
 
@@ -13160,9 +13048,7 @@ static double ring_read(const float * ring, uint32_t size, uint32_t write, doubl
 
 // §70.1 - taps on one of the shared delay lines. out[] gets Dual's two, Quad's Main then its four,
 // or Eight's eight.
-static void multi_tap_step(const tEngineNode * spec, double input, const double mods[4], double out[NODE_OUTPUTS]) {
-    SE_LOCAL;
-
+static void multi_tap_step(SE_ARG, const tEngineNode * spec, double input, const double mods[4], double out[NODE_OUTPUTS]) {
     uint32_t       l     = spec->line;
 
     if (l >= MAX_DELAY_LINES) {
@@ -13235,9 +13121,7 @@ static double ring_read_lagrange(const float * ring, uint32_t size, uint32_t wri
 }
 
 // The 24 kHz tick the instruments' control stages run on, in engine samples
-static bool fx_tick(tFxBufState * st) {
-    SE_LOCAL;
-
+static bool fx_tick(SE_ARG, tFxBufState * st) {
     double period = 4.0 * gSampleRate / G2_ENGINE_SAMPLE_RATE;
 
     st->tick += 1.0;
@@ -13251,9 +13135,7 @@ static bool fx_tick(tFxBufState * st) {
 
 // §70.2 - Flanger: a triangle sweeps a 4-point read of a 512-sample ring; the ring takes 0.8 In plus
 // twice FB times the second output, 0.6 In + 0.3 x the read; Out is 0.6 In + 0.8 x the read
-static double flanger_step(const tEngineNode * spec, uint32_t voice, double input) {
-    SE_LOCAL;
-
+static double flanger_step(SE_ARG, const tEngineNode * spec, uint32_t voice, double input) {
     uint32_t      l     = fx_buf_instance(spec, voice);
 
     if ((l >= FXBUF_INSTANCES) || (spec->active == false)) {   // bypassed: no work while off
@@ -13275,7 +13157,7 @@ static double flanger_step(const tEngineNode * spec, uint32_t voice, double inpu
     double        range = smooth_to(&st->range, spec->bx[1], PARAM_RAMP_SAMPLES * scale, true);   // notes §61
     double        fb    = smooth_to(&st->fb, spec->bx[2], PARAM_RAMP_SAMPLES * scale, true);
 
-    if (fx_tick(st) == true) {
+    if (fx_tick(tEngineIdx, st) == true) {
         st->phase    = chorus_sign24((uint32_t)st->phase + (uint32_t)spec->bx[0]);
         uint32_t word = (uint32_t)floor(range * fabs((double)st->phase) / DSP_WORD_SCALE) + FLANGER_MIN_WORD;
 
@@ -13315,9 +13197,7 @@ static double pitch_shift_ratio(const tEngineNode * spec, double mod) {
 // §70.3 - PShift and Scratch: two taps on a 100 ms line, half a cycle of one phase apart, each delayed
 // 9728 x X1 x (1 + phase) samples and weighted 1 - phase^2; the sum is inverted. The phase steps on the
 // 24 kHz tick by 6990.67 x (1 - ratio), times 8/4/2/1 as the Delay range doubles X1 from 127/2048.
-static double pitch_shift_step(const tEngineNode * spec, uint32_t voice, double input, double mod) {
-    SE_LOCAL;
-
+static double pitch_shift_step(SE_ARG, const tEngineNode * spec, uint32_t voice, double input, double mod) {
     uint32_t      l      = fx_buf_instance(spec, voice);
 
     if ((l >= FXBUF_INSTANCES) || (spec->active == false)) {
@@ -13334,7 +13214,7 @@ static double pitch_shift_step(const tEngineNode * spec, uint32_t voice, double 
         st->ready = true;
     }
 
-    if (fx_tick(st) == true) {
+    if (fx_tick(tEngineIdx, st) == true) {
         double level = 1.0;
         double step  = 0.0;
 
@@ -13377,10 +13257,8 @@ static double osc_frequency_hz(const tEngineNode * spec, double voicePitch, doub
 
 // §70.4 - OscString: the line read 2 x 96000/f samples back (a 4-point read), through the Damp one-pole s;
 // the line takes In + Decay x s, Out is s (0 with the module off, the loop running on)
-static double karplus_step(uint32_t voice, uint32_t n, const tEngineNode * spec, double excite, double pitchIn,
+static double karplus_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec, double excite, double pitchIn,
                            double pitchVar, double voicePitch) {
-    SE_LOCAL;
-
     uint32_t l      = spec->line;
 
     if ((l >= MAX_STRING_LINES) || (spec->active == false)) {   // off: no work while off
@@ -13417,10 +13295,8 @@ static const double kResonatorMix[RESONATOR_ALGS][2]      = {
     {0.0, 0.0}, {-1.0, -1.0}, {0.0, 1.0}, {-1.0, 1.0}, {-1.0, -1.0},   // Out1 = [0] D2 + [1] D1
 };
 
-static void resonator_step(uint32_t voice, uint32_t n, const tEngineNode * spec, double excite, double pitchIn,
+static void resonator_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec, double excite, double pitchIn,
                            double pitchVar, double voicePitch, double out[2]) {
-    SE_LOCAL;
-
     uint32_t       l      = spec->line;
 
     out[0] = 0.0;
@@ -13477,10 +13353,8 @@ static void resonator_step(uint32_t voice, uint32_t n, const tEngineNode * spec,
 // closes it below three quarters of it (the gate is held open when the module is switched off); the gate
 // runs an attack-hold-release envelope (§17.3's arithmetic, its own times), and Out is In x that.
 // state: 0-1 the follower's two stages, 2 the gate, as words.
-static void noise_gate_step(uint32_t voice, uint32_t n, const tEngineNode * spec, double input, double value[][NODE_OUTPUTS],
+static void noise_gate_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec, double input, double value[][NODE_OUTPUTS],
                             double out[2]) {
-    SE_LOCAL;
-
     double * st   = gLadder[voice][n];
     int64_t  in   = llabs((int64_t)seq_sat(llround(input * DSP_WORD_PER_ENGINE)));
     int64_t  y0   = (int64_t)st[0];
@@ -13510,7 +13384,7 @@ static void noise_gate_step(uint32_t voice, uint32_t n, const tEngineNode * spec
     }
     st[2]  = gate;
 
-    double   env  = envelope_step(voice, n, spec, gate > 0.0, value);
+    double   env  = envelope_step(tEngineIdx, voice, n, spec, gate > 0.0, value);
 
     out[0] = input * env;
     out[1] = env;
@@ -13551,9 +13425,7 @@ static void noise_gate_build(tEngineNode * node, tModule * module, uint32_t vari
 // §70.7a - ZeroCnt, stage by stage: the input read once a 24 kHz tick, the ticks between rising
 // crossings (the last reading <= 0, this one > 0) counted whole, and the count read as a pitch.
 // state: 0 ticks since the last crossing, 1 last reading, 2 pitch, 3 the tick accumulator.
-static void zero_count_step(double state[5], double input, double out[3]) {
-    SE_LOCAL;
-
+static void zero_count_step(SE_ARG, double state[5], double input, double out[3]) {
     state[3] -= ENV_TICK_HZ / gSampleRate;
 
     if (state[3] <= 0.0) {
@@ -13583,11 +13455,9 @@ static void pd_follow(double env[2], double x, double release1, double attack, d
 // and closes it at 3/4 of it; In through a 316 Hz low-pass and a DC blocker sets a flip-flop at each
 // positive peak (the half-wave reaching 0.9 of its follower), and the raw In's negative peaks reset it.
 // The flip-flop is Period; the ticks between its rising edges are the pitch, as ZeroCnt's (§70.7a).
-static void pitch_track_step(uint32_t voice, double state[5], const tEngineNode * spec, double input, double out[3]) {
-    SE_LOCAL;
-
+static void pitch_track_step(SE_ARG, uint32_t voice, double state[5], const tEngineNode * spec, double input, double out[3]) {
     if (spec->select == 1u) {
-        zero_count_step(state, input, out);
+        zero_count_step(tEngineIdx, state, input, out);
         return;
     }
 
@@ -13742,9 +13612,7 @@ static double vocoder_word_saturate(double v) {
 // §70.8 - Vocoder: Ctrl and In converted down to 24 kHz; on that tick sixteen analysis bands of Ctrl
 // (optionally pre-emphasised), each rectified into a two-stage follower, scale sixteen synthesis bands
 // of In through the BandSel routing; the sum is converted back up. Words are 1/4 of an engine unit.
-static double vocoder_step(uint32_t voice, const tEngineNode * spec, double ctrl, double input) {
-    SE_LOCAL;
-
+static double vocoder_step(SE_ARG, uint32_t voice, const tEngineNode * spec, double ctrl, double input) {
     if (spec->line >= MAX_BASIC_LINES) {
         return 0.0;
     }
@@ -13810,10 +13678,8 @@ static double random_level_shift(const tEngineNode * spec, double value);
 // part reseeds the generator from Pattern, Bank and the two Seed inputs on a rising Rst (unpatched it
 // reads high) or once its counter, restarted at -Loop, has counted past zero; each rising Clk counts and
 // draws. state: 0-1 as random_draw(), 2 the counter, 3 Clk and 4 Rst as last read, 5 State's level, 6 started.
-static double rnd_pattern_step(uint32_t voice, uint32_t n, const tEngineNode * spec, double clock, double rst,
+static double rnd_pattern_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec, double clock, double rst,
                                double seedIn, double seedFineIn, double probIn) {
-    SE_LOCAL;
-
     double * st    = gLadder[voice][n];
     int32_t  clkW  = seq_sat(llround(clock * DSP_WORD_PER_ENGINE));
     int32_t  rstW  = (spec->in[1] >= 0) ? seq_sat(llround(rst * DSP_WORD_PER_ENGINE)) : 0x200000;
@@ -13877,10 +13743,8 @@ static int64_t seq_ctr_limit(int64_t acc) {
     return ((top == 0) || (top == -1)) ? (acc >> 24) : ((acc < 0) ? -0x800000 : 0x7FFFFF);
 }
 
-static void seq_ctr_step(uint32_t voice, uint32_t n, const tEngineNode * spec, double ctrl, double valIn, double trigIn,
+static void seq_ctr_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec, double ctrl, double valIn, double trigIn,
                          double out[2]) {
-    SE_LOCAL;
-
     double * st    = gLadder[voice][n];
 
     if (spec->bx[19] != 0.0) {
@@ -13974,13 +13838,25 @@ static double driver_step(const tEngineNode * spec, double in1, double in2) {
 // §70.12 - the key (Note plus, with Kbt, the keyboard) less BrkPnt, in keys, times the slope word of its
 // side over 256 is a step of the semitone gain table (0.5 dB), clamped to -128..95; Level is that gain and
 // Out is In times it, both saturated
+// §70.12 - the semitone gain table, 2^(k/12) for the whole steps -128..+96, filled by engine_prime()
+#define LEV_SCALER_STEP_LOW     (-128)
+#define LEV_SCALER_STEP_HIGH    (96)
+static double gLevScalerGain[LEV_SCALER_STEP_HIGH - LEV_SCALER_STEP_LOW + 1];
+
+static void lev_scaler_table_fill(void) {
+    for (int32_t k = LEV_SCALER_STEP_LOW; k <= LEV_SCALER_STEP_HIGH; k++) {
+        gLevScalerGain[k - LEV_SCALER_STEP_LOW] = exp2((double)k / 12.0);
+    }
+}
+
 static void lev_scaler_step(const tEngineNode * spec, double noteIn, double input, double voicePitch, double out[2]) {
     double key   = (noteIn * UNITS_PER_FULL_SCALE)
                    + (((spec->bx[3] != 0.0) && (voicePitch >= 0.0)) ? (voicePitch - KEYBOARD_PITCH_ZERO) : 0.0);
     double d     = key - spec->bx[1];
     double step  = fmin(fmax(d * ((d < 0.0) ? spec->bx[0] : spec->bx[2]) / 256.0, -128.0), 95.0);
     double whole = floor(step);
-    double gain  = exp2(whole / 12.0) + ((step - whole) * (exp2((whole + 1.0) / 12.0) - exp2(whole / 12.0)));
+    double low   = gLevScalerGain[(int32_t)whole - LEV_SCALER_STEP_LOW];
+    double gain  = low + ((step - whole) * (gLevScalerGain[(int32_t)whole + 1 - LEV_SCALER_STEP_LOW] - low));
 
     out[0] = fmin(gain, DSP_FULL_SCALE);
     out[1] = dsp_saturate(input * out[0]);
@@ -13988,9 +13864,7 @@ static void lev_scaler_step(const tEngineNode * spec, double noteIn, double inpu
 
 // §68.6 - both counters step on a rising Clk (above zero now, not before) and are held at zero while
 // Rst is high, the reset read after the step. The 8Counter wraps after its eighth output.
-static void counter_step(uint32_t voice, uint32_t n, const tEngineNode * spec, double clock, double rst, double out[NODE_OUTPUTS]) {
-    SE_LOCAL;
-
+static void counter_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec, double clock, double rst, double out[NODE_OUTPUTS]) {
     double * count = &gLadder[voice][n][0];
     bool     clk   = (clock > 0.0);
 
@@ -14014,11 +13888,9 @@ static double logic_level(bool high) {
 
 // §46 - Pos and Neg run a counter while the input is in the state whose leading edge is delayed,
 // and pass that state on once it has run the time out; Cycle shifts one whole pulse by the time.
-static double logic_delay_step(uint32_t voice, uint32_t n, const tEngineNode * spec, double input, double modIn) {
-    SE_LOCAL;
-
+static double logic_delay_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec, double input, double modIn) {
     bool       high    = logic_high(input);
-    uint32_t   delay   = pulse_time_samples(spec, modIn);    // §18.3
+    uint32_t   delay   = pulse_time_samples(tEngineIdx, spec, modIn);    // §18.3
     uint32_t * count   = &gPulseCount[voice][n];
     bool       wasHigh = ((gLogicPrev[voice][n] & LOGIC_PREV_CLOCK) != 0u);
     double *   fellAt  = &gLadder[voice][n][0];  // Cycle: samples from the rise to the fall, 0 until it falls
@@ -14061,13 +13933,16 @@ static double logic_delay_step(uint32_t voice, uint32_t n, const tEngineNode * s
 
 // The panel lamps a module shows, one bit each, published for the face to read (notes §194). One voice
 // publishes, the one the meters follow (notes §191); an FX Area module runs once and always does.
-static void publish_module_lamps(uint32_t voice, const tEngineNode * spec, uint32_t lit) {
-    SE_LOCAL;
-
+static inline void publish_module_lamps(SE_ARG, uint32_t voice, const tEngineNode * spec, uint32_t lit) {
     if ((spec->postMix == false) && (voice != gMeterVoice)) {
         return;
     }
     uint32_t lamp = METER_WRITTEN | (lit & METER_VALUE_MASK);
+
+    // notes §231 - a plain read first: the lamp is almost always unchanged, and the exchange is a locked write
+    if (atomic_load_explicit(&gModuleLed[spec->location][spec->moduleIndex], memory_order_relaxed) == lamp) {
+        return;
+    }
 
     if (atomic_exchange_explicit(&gModuleLed[spec->location][spec->moduleIndex],
                                  lamp, memory_order_relaxed) != lamp) {
@@ -14075,14 +13950,12 @@ static void publish_module_lamps(uint32_t voice, const tEngineNode * spec, uint3
     }
 }
 
-static void publish_module_led(uint32_t voice, const tEngineNode * spec, bool lit) {
-    publish_module_lamps(voice, spec, (lit == true) ? 1u : 0u);
+static inline void publish_module_led(SE_ARG, uint32_t voice, const tEngineNode * spec, bool lit) {
+    publish_module_lamps(tEngineIdx, voice, spec, (lit == true) ? 1u : 0u);
 }
 
 // notes §220 - a sequencer's step light, in the meter word the G2's volume stream fills
-static void publish_seq_step(uint32_t voice, const tEngineNode * spec, int32_t step) {
-    SE_LOCAL;
-
+static void publish_seq_step(SE_ARG, uint32_t voice, const tEngineNode * spec, int32_t step) {
     if ((spec->postMix == false) && (voice != gMeterVoice)) {
         return;
     }
@@ -14112,9 +13985,7 @@ static double drum_svf_stage(double * state, double in, double f, double q, uint
 
 // §39.10 - the noise path in the DSP's words: LFSR, colour, envelope and amount, then two
 // Chamberlin stages sharing one swept coefficient. `env` is velocity times the noise envelope.
-static double drum_noise_step(uint32_t voice, uint32_t node, const tEngineNode * spec, double env) {
-    SE_LOCAL;
-
+static double drum_noise_step(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode * spec, double env) {
     double * state = gLadder[voice][node];    // low, band, low, band, last noise, colour
     uint32_t lfsr  = (gNoiseSeed[voice][node] & 0xFFFFFFu) << 1;
     double   pole  = pow(DRUM_COLOUR_POLE_96K, DRUM_INSTRUMENT_RATE / gSampleRate);
@@ -14145,9 +14016,7 @@ static double drum_osc_increment(double hz) {
 
 // §39.6 - one oscillator: the resonator's own frequency and level for its increment, through a
 // one-pole low-pass whose coefficient is eight times that increment
-static double drum_osc_step(double * phase, double * smooth, double increment) {
-    SE_LOCAL;
-
+static double drum_osc_step(SE_ARG, double * phase, double * smooth, double increment) {
     double hz   = DRUM_OSC_TICK_HZ * asin(increment * 0.5) / M_PI;
     double gain = 1.0 / sqrt(1.0 - (increment * increment * 0.25));
     double a    = 1.0 - pow(1.0 - fmin(1.0, DRUM_OSC_SMOOTH * increment), DRUM_OSC_TICK_HZ / gSampleRate);
@@ -14163,10 +14032,8 @@ static double drum_osc_step(double * phase, double * smooth, double increment) {
 // §39 - one DrumSynth sample. Trig restarts every envelope and both oscillators; each envelope decays
 // by its own multiplier per envelope tick. Vel (64 units unpatched) scales the strike, and with it the
 // levels, the bend, the sweep, the click and the noise.
-static double drum_synth_step(uint32_t voice, uint32_t node, const tEngineNode * spec,
+static double drum_synth_step(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode * spec,
                               double trig, double pitchIn, double velIn) {
-    SE_LOCAL;
-
     double * st  = gDrumState[voice][node];
     bool     hit = (trig > 0.0) && ((gLogicPrev[voice][node] & LOGIC_PREV_CLOCK) == 0u);
     double   vel = (spec->in[1] >= 0) ? fmin(fmax(velIn, 0.0), 1.0) : 1.0;
@@ -14197,7 +14064,7 @@ static double drum_synth_step(uint32_t voice, uint32_t node, const tEngineNode *
         st[DRUM_BEND_ENV]   *= spec->drumDecay[3];
     }
     // §39.5 - the face's lamp follows the master envelope, as the instrument's does
-    publish_module_led(voice, spec, st[DRUM_MASTER_ENV] > DRUM_LED_FLOOR);
+    publish_module_led(tEngineIdx, voice, spec, st[DRUM_MASTER_ENV] > DRUM_LED_FLOOR);
 
     if (st[DRUM_CLICK_HOLD] > 0.0) {
         st[DRUM_CLICK_HOLD] -= 1.0;
@@ -14212,11 +14079,11 @@ static double drum_synth_step(uint32_t voice, uint32_t node, const tEngineNode *
         double slave  = fmin(1.0, master * spec->drumSlaveRatio);
         double out    = 0.0;
 
-        out += drum_osc_step(&st[DRUM_MASTER_PHASE], &st[DRUM_MASTER_SMOOTH], master)
+        out += drum_osc_step(tEngineIdx, &st[DRUM_MASTER_PHASE], &st[DRUM_MASTER_SMOOTH], master)
                * st[DRUM_MASTER_ENV] * spec->drumLevel[0] * vel * DRUM_STRIKE_WORD * DRUM_DSP_TO_ENGINE;
-        out += drum_osc_step(&st[DRUM_SLAVE_PHASE], &st[DRUM_SLAVE_SMOOTH], slave)
+        out += drum_osc_step(tEngineIdx, &st[DRUM_SLAVE_PHASE], &st[DRUM_SLAVE_SMOOTH], slave)
                * st[DRUM_SLAVE_ENV] * spec->drumLevel[1] * vel * DRUM_STRIKE_WORD * DRUM_DSP_TO_ENGINE;
-        out += drum_noise_step(voice, node, spec, vel * st[DRUM_NOISE_ENV]);
+        out += drum_noise_step(tEngineIdx, voice, node, spec, vel * st[DRUM_NOISE_ENV]);
         out += st[DRUM_CLICK_ENV] * spec->drumClick * vel * DRUM_CLICK_PEAK * DRUM_DSP_TO_ENGINE;
         return out;
     }
@@ -14237,9 +14104,7 @@ static double osc_shape_modulated(const tEngineNode * spec, double shape, double
 }
 
 // §28.4 - a rising edge on Rst clears the counter to its word 0 (half way round the engine's phase)
-static void lfo_reset_edge(uint32_t voice, uint32_t n, const tEngineNode * spec, double value[][NODE_OUTPUTS], double rateHz) {
-    SE_LOCAL;
-
+static void lfo_reset_edge(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec, double value[][NODE_OUTPUTS], double rateHz) {
     bool high    = (signal_in(spec, value, LFO_IN_RESET) > 0.0);
     bool wasHigh = ((gLogicPrev[voice][n] & LFO_RST_PREV_HIGH) != 0u);
 
@@ -14275,9 +14140,7 @@ static double lfo_shape_now(const tEngineNode * spec, double value[][NODE_OUTPUT
 }
 
 // §6.6 - a rising crossing of the Sync input: the last sample at or below zero, this one above
-static bool osc_sync_edge(uint32_t voice, uint32_t n, const tEngineNode * spec, double value[][NODE_OUTPUTS]) {
-    SE_LOCAL;
-
+static bool osc_sync_edge(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec, double value[][NODE_OUTPUTS]) {
     if ((spec->syncSlot < 0) || (spec->in[spec->syncSlot] < 0)) {
         return false;
     }
@@ -14421,11 +14284,10 @@ static double sampler_mod_dial(double dial, double amount, double jack) {
     return fmin(fmax(dial + (jack * PITCH_MOD_SEMITONES * amount / 64.0), 0.0), 127.0);
 }
 
-static void sampler_step(uint32_t voice, uint32_t n, const tEngineNode * spec, double voicePitch, const tSamplerMod * mod, double * left,
+static void sampler_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec, double voicePitch, const tSamplerMod * mod, double * left,
                          double * right) {
     bool                selfReleased = sampler_self_released(spec);
 
-    SE_LOCAL;
 
     const tNordSample * sample       = spec->sample;
     double *            state        = gLadder[voice][n]; // position, the trigger it started for, zone, silent, delay left, release, played, looping
@@ -14640,9 +14502,9 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
             gLfoMonoRate[n] = rate;
 
             if (spec->lfoHasReset == true) {
-                lfo_reset_edge(voice, n, spec, value, rate);
+                lfo_reset_edge(tEngineIdx, voice, n, spec, value, rate);
             }
-            value[n][0]     = lfo_step(voice, n, spec, rate, lfo_read_offset(spec, value), lfo_shape_now(spec, value, spec->shape));
+            value[n][0]     = lfo_step(tEngineIdx, voice, n, spec, rate, lfo_read_offset(spec, value), lfo_shape_now(spec, value, spec->shape));
 
             // §54 - LfoB and LfoShpA's Snc: HIGH through the second half of the counter's cycle
             if (spec->lfoHasSync == true) {
@@ -14652,7 +14514,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
             } else {
                 value[n][1] = value[n][0];
             }
-            publish_module_led(voice, spec, value[n][0] > 0.0);   // lit on the positive half
+            publish_module_led(tEngineIdx, voice, spec, value[n][0] > 0.0);   // lit on the positive half
             break;
         }
         case eNodeOsc:
@@ -14675,8 +14537,8 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
                           ? signal_in(spec, value, (uint32_t)spec->fmSlot) : 0.0;
 
             value[n][0] = (spec->active == true)
-                              ? oscillator_step(voice, n, spec, voicePitch, a, signal_in(spec, value, 1), shape,
-                                                osc_sync_edge(voice, n, spec, value), fmIn)
+                              ? oscillator_step(tEngineIdx, voice, n, spec, voicePitch, a, signal_in(spec, value, 1), shape,
+                                                osc_sync_edge(tEngineIdx, voice, n, spec, value), fmIn)
                               : 0.0;
             break;
         }
@@ -14684,14 +14546,14 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
         {
             // spec->fltGain is FltNord's GC and is 1.0 for every other filter, so this costs a
             // multiply and changes nothing where the module has no such control.
-            value[n][0] = filter_step(voice, n, spec, a, signal_in(spec, value, 1), signal_in(spec, value, 2), voicePitch,
+            value[n][0] = filter_step(tEngineIdx, voice, n, spec, a, signal_in(spec, value, 1), signal_in(spec, value, 2), voicePitch,
                                       cutoff, res, signal_in(spec, value, 3), signal_in(spec, value, 4)) * spec->fltGain;
             break;
         }
         case eNodeDx:
         {
             // §26.2.2 - merged where both axes move them, else whichever axis the node itself followed
-            const tDxOperator * ops = voice_merged_ops(base, n, voice);
+            const tDxOperator * ops = voice_merged_ops(tEngineIdx, base, n, voice);
 
             if (ops == NULL) {
                 ops = voice_morph_ops(tEngineIdx, (byKey != base) ? eAxisKey : eAxisVelocity, base, n, voice);
@@ -14700,13 +14562,13 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
             if (ops == NULL) {
                 ops = &paramsIn->dxOp[spec->dxBase];
             }
-            value[n][0] = (spec->active == true) ? dx_step(voice, n, spec, ops, voicePitch, value) : 0.0;
+            value[n][0] = (spec->active == true) ? dx_step(tEngineIdx, voice, n, spec, ops, voicePitch, value) : 0.0;
             value[n][1] = value[n][0];
             break;
         }
         case eNodeKeyboard:
         {
-            keyboard_step(voice, voicePitch, value[n]);
+            keyboard_step(tEngineIdx, voice, voicePitch, value[n]);
             break;
         }
         case eNodeEnv:
@@ -14715,14 +14577,14 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
             bool   gate = ((spec->envKeyGate == true) && (gVoice[voice].gate == true)) || (signal_in(spec, value, ENV_INPUT_GATE) > 0.0);
             // §17.5 - an unpatched AM is full scale
             double am   = (spec->in[ENV_INPUT_AM] >= 0) ? fmin(fmax(signal_in(spec, value, ENV_INPUT_AM), -1.0), 1.0) : 1.0;
-            double env  = env_output(spec, envelope_step(voice, n, spec, gate, value) * am);
+            double env  = env_output(spec, envelope_step(tEngineIdx, voice, n, spec, gate, value) * am);
 
             // Output 0 is the envelope itself, for patching at a modulation input. Output 1
             // is whatever audio is patched into the module, shaped by that envelope — the
             // G2's envelopes carry their own VCA, and this patch uses it as the amp.
             value[n][0] = env;
             value[n][1] = a * env;
-            publish_module_led(voice, spec, gate);   // notes §194 - the lamp shows the gate, dark through the release
+            publish_module_led(tEngineIdx, voice, spec, gate);   // notes §194 - the lamp shows the gate, dark through the release
             break;
         }
         case eNodeLevAmp:
@@ -14797,13 +14659,13 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
             bool   match = (fabs(ctrl - spec->constant) <= (VALSW_MATCH_UNITS / UNITS_PER_FULL_SCALE));
 
             value[n][0] = match ? signal_in(spec, value, 1) : a;
-            publish_module_led(voice, spec, match);   // notes §194 - lit while In 2 is through
+            publish_module_led(tEngineIdx, voice, spec, match);   // notes §194 - lit while In 2 is through
             break;
         }
         case eNodeMonoKey:
         {
             // §35 - one keyboard: every voice reads the same three values out of this.
-            int32_t key            = mono_key_note(spec->select, voice);
+            int32_t key            = mono_key_note(tEngineIdx, spec->select, voice);
             bool    any            = false;
 
             for (int32_t k = 0; k < MIDI_KEY_COUNT; k++) {
@@ -14825,7 +14687,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
         }
         case eNodeGlide:
         {
-            value[n][0] = glide_step(voice, n, a, signal_in(spec, value, 1), spec);   // §36
+            value[n][0] = glide_step(tEngineIdx, voice, n, a, signal_in(spec, value, 1), spec);   // §36
             break;
         }
         case eNodeAudioIn:
@@ -14846,7 +14708,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
             // sits HIGH, which is what an inverter with nothing on it does.
             value[n][0] = logic_level(logic_high(a) == false);
             value[n][1] = logic_level(logic_high(signal_in(spec, value, 1)) == false);
-            publish_module_lamps(voice, spec, (logic_high(value[n][0]) ? 1u : 0u) | (logic_high(value[n][1]) ? 2u : 0u));   // notes §194
+            publish_module_lamps(tEngineIdx, voice, spec, (logic_high(value[n][0]) ? 1u : 0u) | (logic_high(value[n][1]) ? 2u : 0u));   // notes §194
             break;
         }
         case eNodeGate:
@@ -14857,7 +14719,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
             value[n][1] = logic_level(gate_result(spec->gateType[1],
                                                   logic_high(signal_in(spec, value, 2)),
                                                   logic_high(signal_in(spec, value, 3))));
-            publish_module_lamps(voice, spec, (logic_high(value[n][0]) ? 1u : 0u) | (logic_high(value[n][1]) ? 2u : 0u));   // notes §194
+            publish_module_lamps(tEngineIdx, voice, spec, (logic_high(value[n][0]) ? 1u : 0u) | (logic_high(value[n][1]) ? 2u : 0u));   // notes §194
             break;
         }
         case eNodeFlipFlop:
@@ -14908,7 +14770,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
         }
         case eNodePhaser:
         {
-            value[n][0] = phaser_step(voice, n, spec, a);
+            value[n][0] = phaser_step(tEngineIdx, voice, n, spec, a);
             break;
         }
         case eNodeValSw12:
@@ -14917,7 +14779,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
             bool match = (fabs(signal_in(spec, value, 1) - spec->constant) <= (VALSW_MATCH_UNITS / UNITS_PER_FULL_SCALE));
 
             value[n][match ? 0 : 1] = a;
-            publish_module_led(voice, spec, match);   // notes §194 - lit while Out 2 carries In
+            publish_module_led(tEngineIdx, voice, spec, match);   // notes §194 - lit while Out 2 carries In
             break;
         }
         case eNodeMux8to1:
@@ -14925,7 +14787,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
             uint32_t select = mux_select(signal_in(spec, value, 8));
 
             value[n][0] = signal_in(spec, value, select);
-            publish_module_lamps(voice, spec, 1u << select);   // notes §194 - the input through
+            publish_module_lamps(tEngineIdx, voice, spec, 1u << select);   // notes §194 - the input through
             break;
         }
         case eNodeMux1to8:
@@ -14933,7 +14795,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
             uint32_t select = mux_select(signal_in(spec, value, 1));
 
             value[n][select] = a;
-            publish_module_lamps(voice, spec, 1u << select);   // notes §194 - the output in use
+            publish_module_lamps(tEngineIdx, voice, spec, 1u << select);   // notes §194 - the output in use
             break;
         }
         case eNodeTandH:
@@ -14954,13 +14816,13 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
 
             value[n][0] = in ? a : 0.0;
             value[n][1] = logic_level(in);
-            publish_module_led(voice, spec, in);   // notes §194
+            publish_module_led(tEngineIdx, voice, spec, in);   // notes §194
             break;
         }
         case eNodeCounter8:
         case eNodeBinCounter:
         {
-            counter_step(voice, n, spec, a, signal_in(spec, value, 1), value[n]);
+            counter_step(tEngineIdx, voice, n, spec, a, signal_in(spec, value, 1), value[n]);
             {
                 uint32_t lit = 0u;   // notes §194 - a lamp an output
 
@@ -14968,7 +14830,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
                     lit |= logic_high(value[n][bit]) ? (1u << bit) : 0u;
                 }
 
-                publish_module_lamps(voice, spec, lit);
+                publish_module_lamps(tEngineIdx, voice, spec, lit);
             }
             break;
         }
@@ -14981,7 +14843,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
                 value[n][bit] = logic_level(((code >> bit) & 1) != 0);
             }
 
-            publish_module_lamps(voice, spec, (uint32_t)code & 0xFFu);   // notes §194 - the bits
+            publish_module_lamps(tEngineIdx, voice, spec, (uint32_t)code & 0xFFu);   // notes §194 - the bits
 
             break;
         }
@@ -15029,29 +14891,29 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
         {
             double mods[4] = {signal_in(spec, value, 1), signal_in(spec, value, 2), signal_in(spec, value, 3), signal_in(spec, value, 4)};
 
-            multi_tap_step(spec, a, mods, value[n]);
+            multi_tap_step(tEngineIdx, spec, a, mods, value[n]);
             break;
         }
         case eNodeFlanger:
         {
-            value[n][0] = flanger_step(spec, voice, a);
+            value[n][0] = flanger_step(tEngineIdx, spec, voice, a);
             break;
         }
         case eNodePShift:
         {
             // §70.3 - In then its modulation, on PShift as on Scratch
-            value[n][0] = pitch_shift_step(spec, voice, a, signal_in(spec, value, 1));
+            value[n][0] = pitch_shift_step(tEngineIdx, spec, voice, a, signal_in(spec, value, 1));
             break;
         }
         case eNodeOscString:
         {
-            value[n][0] = karplus_step(voice, n, spec, a, signal_in(spec, value, 1), signal_in(spec, value, 2), voicePitch);
+            value[n][0] = karplus_step(tEngineIdx, voice, n, spec, a, signal_in(spec, value, 1), signal_in(spec, value, 2), voicePitch);
             value[n][1] = value[n][0];
             break;
         }
         case eNodeResonator:
         {
-            resonator_step(voice, n, spec, a, signal_in(spec, value, 1), signal_in(spec, value, 2), voicePitch, value[n]);
+            resonator_step(tEngineIdx, voice, n, spec, a, signal_in(spec, value, 1), signal_in(spec, value, 2), voicePitch, value[n]);
             break;
         }
         case eNodeDriver:
@@ -15061,29 +14923,29 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
         }
         case eNodeNoiseGate:
         {
-            noise_gate_step(voice, n, spec, a, value, value[n]);
+            noise_gate_step(tEngineIdx, voice, n, spec, a, value, value[n]);
             break;
         }
         case eNodePitchTrack:
         {
-            pitch_track_step(voice, gLadder[voice][n], spec, a, value[n]);
+            pitch_track_step(tEngineIdx, voice, gLadder[voice][n], spec, a, value[n]);
             break;
         }
         case eNodeVocoder:
         {
-            value[n][0] = vocoder_step(voice, spec, a, signal_in(spec, value, 1));   // Ctrl, In
+            value[n][0] = vocoder_step(tEngineIdx, voice, spec, a, signal_in(spec, value, 1));   // Ctrl, In
             break;
         }
         case eNodeRndPattern:
         {
-            value[n][0] = rnd_pattern_step(voice, n, spec, a, signal_in(spec, value, 1), signal_in(spec, value, 2),
+            value[n][0] = rnd_pattern_step(tEngineIdx, voice, n, spec, a, signal_in(spec, value, 1), signal_in(spec, value, 2),
                                            signal_in(spec, value, 3), signal_in(spec, value, 4));
             break;
         }
         case eNodeSeqCtr:
         {
-            seq_ctr_step(voice, n, spec, a, signal_in(spec, value, 1), signal_in(spec, value, 2), value[n]);
-            publish_seq_step(voice, spec, (int32_t)gLadder[voice][n][0] / 2);   // §70.10 - 32 and up rests
+            seq_ctr_step(tEngineIdx, voice, n, spec, a, signal_in(spec, value, 1), signal_in(spec, value, 2), value[n]);
+            publish_seq_step(tEngineIdx, voice, spec, (int32_t)gLadder[voice][n][0] / 2);   // §70.10 - 32 and up rests
             break;
         }
         case eNodeMux8to1X:
@@ -15162,11 +15024,11 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
                 value[n][0] = logic_level(vel > 0u);
                 value[n][1] = *held;
                 value[n][2] = (double)atomic_load(&gMidiNoteRel[row][spec->select]) / NOTEDET_VELOCITY_SCALE;
-                publish_module_led(voice, spec, vel > 0u);   // notes §194 - the gate
+                publish_module_led(tEngineIdx, voice, spec, vel > 0u);   // notes §194 - the gate
                 break;
             }
             value[n][0] = logic_level(gKeyHeld[spec->select] > 0u);
-            publish_module_led(voice, spec, gKeyHeld[spec->select] > 0u);   // notes §194 - the gate
+            publish_module_led(tEngineIdx, voice, spec, gKeyHeld[spec->select] > 0u);   // notes §194 - the gate
             value[n][1] = (double)gKeyVelocity[spec->select] / NOTEDET_VELOCITY_SCALE;
             value[n][2] = (double)gKeyReleaseVelocity[spec->select] / NOTEDET_VELOCITY_SCALE;
             break;
@@ -15183,7 +15045,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
         }
         case eNodeDlyClock:
         {
-            value[n][0] = dly_clock_step(voice, n, spec, a, signal_in(spec, value, 1));
+            value[n][0] = dly_clock_step(tEngineIdx, voice, n, spec, a, signal_in(spec, value, 1));
             break;
         }
         case eNodeCompSig:
@@ -15205,17 +15067,17 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
         {
             double mods[4] = {signal_in(spec, value, 1), signal_in(spec, value, 2), signal_in(spec, value, 3), signal_in(spec, value, 4)};
 
-            value[n][0] = flt_phase_step(voice, spec, a, mods, voicePitch);
+            value[n][0] = flt_phase_step(tEngineIdx, voice, spec, a, mods, voicePitch);
             break;
         }
         case eNodeMetNoise:
         {
-            value[n][0] = met_noise_step(voice, spec, a, signal_in(spec, value, 1));
+            value[n][0] = met_noise_step(tEngineIdx, voice, spec, a, signal_in(spec, value, 1));
             break;
         }
         case eNodeDlyStereo:
         {
-            dly_stereo_step(spec, a, &value[n][0], &value[n][1]);
+            dly_stereo_step(tEngineIdx, spec, a, &value[n][0], &value[n][1]);
             break;
         }
         case eNodeRndClkA:
@@ -15224,13 +15086,13 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
             double stepMod = signal_in(spec, value, RNDCLKB_IN_STEP_MOD);
             bool   linked  = (spec->inCount > RNDCLKB_IN_STEP_MOD) && (spec->in[RNDCLKB_IN_STEP_MOD] >= 0);
 
-            value[n][0] = rnd_clk_a_step(voice, n, spec, a, signal_in(spec, value, 1), signal_in(spec, value, 2),
+            value[n][0] = rnd_clk_a_step(tEngineIdx, voice, n, spec, a, signal_in(spec, value, 1), signal_in(spec, value, 2),
                                          linked ? &stepMod : NULL);
             break;
         }
         case eNodeRndTrig:
         {
-            value[n][0] = rnd_trig_step(voice, n, spec, a, signal_in(spec, value, 1), signal_in(spec, value, 2),
+            value[n][0] = rnd_trig_step(tEngineIdx, voice, n, spec, a, signal_in(spec, value, 1), signal_in(spec, value, 2),
                                         signal_in(spec, value, 3));
             break;
         }
@@ -15252,9 +15114,9 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
                     note                  = (note > 127) ? 127 : note;
                     vel                   = (vel > 127) ? 127 : vel;
                     gPulseCount[voice][n] = (uint32_t)note + 1u;   // what the release must name
-                    note_to_slot(spec->select, note, (uint8_t)vel, true);
+                    note_to_slot(tEngineIdx, spec->select, note, (uint8_t)vel, true);
                 } else if (gPulseCount[voice][n] > 0u) {
-                    note_to_slot(spec->select, (int32_t)gPulseCount[voice][n] - 1, 0, false);
+                    note_to_slot(tEngineIdx, spec->select, (int32_t)gPulseCount[voice][n] - 1, 0, false);
                     gPulseCount[voice][n] = 0u;
                 }
             }
@@ -15351,19 +15213,19 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
                 value[n][0] = out[0] / DSP_WORD_PER_ENGINE;
                 value[n][1] = out[1] / DSP_WORD_PER_ENGINE;
                 value[n][2] = out[2] / DSP_WORD_PER_ENGINE;
-                publish_seq_step(voice, spec, st->y[1]);   // §58 - Y1 is the step
+                publish_seq_step(tEngineIdx, voice, spec, st->y[1]);   // §58 - Y1 is the step
             }
             break;
         }
         case eNodeFreqShift:
         {
             // §57 - In is input 0, Mod input 1; Down and Up
-            freqshift_step(voice, spec, a, signal_in(spec, value, 1), &value[n][0], &value[n][1]);
+            freqshift_step(tEngineIdx, voice, spec, a, signal_in(spec, value, 1), &value[n][0], &value[n][1]);
             break;
         }
         case eNodeFltVoice:
         {
-            value[n][0] = fltvoice_step(voice, n, spec, a, signal_in(spec, value, 1), signal_in(spec, value, 2));
+            value[n][0] = fltvoice_step(tEngineIdx, voice, n, spec, a, signal_in(spec, value, 1), signal_in(spec, value, 2));
             break;
         }
         case eNodeOscPM:
@@ -15371,12 +15233,12 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
             // §53 - Pitch is input 3, PitchVar input 0; Phase M input 2
             double hz = osc_frequency_hz(spec, voicePitch, signal_in(spec, value, 3), a);
 
-            value[n][0] = (spec->active == true) ? osc_pm_step(voice, n, spec, hz, signal_in(spec, value, 2), osc_sync_edge(voice, n, spec, value)) : 0.0;
+            value[n][0] = (spec->active == true) ? osc_pm_step(tEngineIdx, voice, n, spec, hz, signal_in(spec, value, 2), osc_sync_edge(tEngineIdx, voice, n, spec, value)) : 0.0;
             break;
         }
         case eNodeDlySingle:
         {
-            value[n][0] = dly_single_step(spec->line, a, signal_in(spec, value, 1), spec);
+            value[n][0] = dly_single_step(tEngineIdx, spec->line, a, signal_in(spec, value, 1), spec);
             break;
         }
         case eNodeOscMaster:
@@ -15408,8 +15270,8 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
         }
         case eNodeLogicDelay:
         {
-            value[n][0] = logic_delay_step(voice, n, spec, a, signal_in(spec, value, 1));
-            publish_module_led(voice, spec, value[n][0] > 0.0);   // notes §194
+            value[n][0] = logic_delay_step(tEngineIdx, voice, n, spec, a, signal_in(spec, value, 1));
+            publish_module_led(tEngineIdx, voice, spec, value[n][0] > 0.0);   // notes §194
             break;
         }
         case eNodeRandomA:
@@ -15418,11 +15280,11 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
                 gLfoMonoRate[n] = lfo_rate_now(spec, a, signal_in(spec, value, 1), voicePitch);
                 value[n][0]     = gRndMono[n].out;   // §47 - stepped once a sample, before the voices
             } else {
-                value[n][0] = random_a_step(gLadder[voice][n], &gNoiseSeed[voice][n], &gPhase[voice][n], spec,
+                value[n][0] = random_a_step(tEngineIdx, gLadder[voice][n], &gNoiseSeed[voice][n], &gPhase[voice][n], spec,
                                             lfo_rate_now(spec, a, signal_in(spec, value, 1), voicePitch));   // §69.10 - RandomB's RateVar
             }
             // notes §194 - the lamp shows the clock that draws each value, lit for half of each cycle
-            publish_module_led(voice, spec, ((spec->lfoMono == true) ? gRndMono[n].phase : gPhase[voice][n]) < 0.5);
+            publish_module_led(tEngineIdx, voice, spec, ((spec->lfoMono == true) ? gRndMono[n].phase : gPhase[voice][n]) < 0.5);
             break;
         }
         case eNodeSandH:
@@ -15442,7 +15304,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
         {
             // §39 - Trig, Vel, Pitch in, in the instrument's input order; one audio output.
             value[n][0] = (spec->active == true)
-                          ? drum_synth_step(voice, n, spec, a, signal_in(spec, value, 2),
+                          ? drum_synth_step(tEngineIdx, voice, n, spec, a, signal_in(spec, value, 2),
                                             signal_in(spec, value, 1))
                           : 0.0;
             break;
@@ -15487,8 +15349,8 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
         }
         case eNodePulse:
         {
-            value[n][0] = pulse_step(voice, n, a, signal_in(spec, value, 1), spec);
-            publish_module_led(voice, spec, value[n][0] > 0.0);   // notes §194
+            value[n][0] = pulse_step(tEngineIdx, voice, n, a, signal_in(spec, value, 1), spec);
+            publish_module_led(tEngineIdx, voice, spec, value[n][0] > 0.0);   // notes §194
             break;
         }
         case eNodeFltMulti:
@@ -15501,7 +15363,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
             }
             double legs[3] = {0.0, 0.0, 0.0};
 
-            fltmulti_step(voice, n, spec, a, signal_in(spec, value, 1), signal_in(spec, value, 2), voicePitch,
+            fltmulti_step(tEngineIdx, voice, n, spec, a, signal_in(spec, value, 1), signal_in(spec, value, 2), voicePitch,
                           cutoff, res, legs);
             value[n][0] = legs[0];
             value[n][1] = legs[1];
@@ -15510,13 +15372,13 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
         }
         case eNodeEq:
         {
-            value[n][0] = (spec->active == true) ? eq_step(voice, n, spec, a) : a;
+            value[n][0] = (spec->active == true) ? eq_step(tEngineIdx, voice, n, spec, a) : a;
             break;
         }
         case eNodeFltComb:
         {
             value[n][0] = ((spec->active == true) && (spec->line < MAX_COMB_LINES))
-                              ? fltcomb_step(voice, spec, a, signal_in(spec, value, 2), signal_in(spec, value, 1), voicePitch,
+                              ? fltcomb_step(tEngineIdx, voice, spec, a, signal_in(spec, value, 2), signal_in(spec, value, 1), voicePitch,
                                              cutoff, signal_in(spec, value, 3))
                               : a;
             break;
@@ -15524,7 +15386,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
         case eNodeOscPerc:
         {
             double hz  = osc_frequency_hz(spec, voicePitch, a, signal_in(spec, value, 1));
-            double out = perc_step(voice, n, spec, hz, signal_in(spec, value, 2));
+            double out = perc_step(tEngineIdx, voice, n, spec, hz, signal_in(spec, value, 2));
 
             value[n][0] = (spec->active == true) ? out : 0.0;
             break;
@@ -15535,7 +15397,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
             double width = spec->oscNoiseWidth + (spec->oscNoiseWidthMod * signal_in(spec, value, 2));
             double hz    = osc_frequency_hz(spec, voicePitch, a, signal_in(spec, value, 1));
 
-            value[n][0] = (spec->active == true) ? oscnoise_step(voice, n, hz, width) : 0.0;
+            value[n][0] = (spec->active == true) ? oscnoise_step(tEngineIdx, voice, n, hz, width) : 0.0;
             break;
         }
         case eNodeNoise:
@@ -15571,7 +15433,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
                     .spray = signal_in(spec, value, SAMPLER_IN_SPRAY)
                 };
 
-                sampler_step(voice, n, spec, voicePitch, &mod, &value[n][0], &value[n][1]);
+                sampler_step(tEngineIdx, voice, n, spec, voicePitch, &mod, &value[n][0], &value[n][1]);
                 value[n][0] *= amp;
                 value[n][1] *= amp;
             }
@@ -15619,7 +15481,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
             double sig = (spec->shaper.signalLeg == 0) ? a : signal_in(spec, value, 1);
             double mod = (spec->shaper.signalLeg == 0) ? signal_in(spec, value, 1) : a;
 
-            value[n][0] = (spec->shaper.kind == eShaperOverdrive) ? overdrive_step(voice, n, spec, sig, mod) : shaper_step(sig, mod, spec);
+            value[n][0] = (spec->shaper.kind == eShaperOverdrive) ? overdrive_step(tEngineIdx, voice, n, spec, sig, mod) : shaper_step(sig, mod, spec);
             break;
         }
         case eNodeMix:
@@ -15644,7 +15506,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
                 uint32_t instance = (spec->postMix == true) ? spec->line
                                     : (MAX_CHORUS_FX_LINES + (spec->line * MAX_VOICES) + voice);   // notes §197
 
-                chorus_step(instance, a, spec->depth, spec->amount, &value[n][0], &value[n][1]);
+                chorus_step(tEngineIdx, instance, a, spec->depth, spec->amount, &value[n][0], &value[n][1]);
             } else {
                 value[n][0] = a;
                 value[n][1] = a;
@@ -15656,7 +15518,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
             // §25.2 - the module's first output jack (the right-hand one) is R, its second L
             double inR  = signal_in(spec, value, 1);
             double outR = inR;
-            double outL = (spec->active == true) ? compress_step(voice, n, a, inR, signal_in(spec, value, 2), spec, &outR) : a;
+            double outL = (spec->active == true) ? compress_step(tEngineIdx, voice, n, a, inR, signal_in(spec, value, 2), spec, &outR) : a;
 
             value[n][0] = outR;
             value[n][1] = outL;
@@ -15665,7 +15527,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
         case eNodeDelay:
         {
             value[n][0] = (spec->active == true)
-                              ? delay_step(spec->line, a, signal_in(spec, value, 1), signal_in(spec, value, 2),
+                              ? delay_step(tEngineIdx, spec->line, a, signal_in(spec, value, 1), signal_in(spec, value, 2),
                                            (spec->inCount > 1u) && ((spec->in[1] >= 0) || ((spec->inCount > 2u) && (spec->in[2] >= 0))), spec) : a;
             value[n][1] = value[n][0];
             break;
@@ -15675,13 +15537,13 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
             // Only the first reverb in a chain is modelled; see the DSP note above.
             double inRight = signal_in(spec, value, 1);
 
-            if ((spec->active == true) && (spec->line == 0) && (rv_steps() == 1u)) {
-                reverb_step(a, inRight, spec, &value[n][0], &value[n][1]);
+            if ((spec->active == true) && (spec->line == 0) && (rv_steps(tEngineIdx) == 1u)) {
+                reverb_step(tEngineIdx, a, inRight, spec, &value[n][0], &value[n][1]);
             } else if ((spec->active == true) && (spec->line == 0)) {
                 double firstL = 0.0, firstR = 0.0, secondL = 0.0, secondR = 0.0;   // notes §205
 
-                reverb_step(a, inRight, spec, &firstL, &firstR);
-                reverb_step(a, inRight, spec, &secondL, &secondR);
+                reverb_step(tEngineIdx, a, inRight, spec, &firstL, &firstR);
+                reverb_step(tEngineIdx, a, inRight, spec, &secondL, &secondR);
                 value[n][0] = 0.5 * (firstL + secondL);
                 value[n][1] = 0.5 * (firstR + secondR);
             } else {
@@ -15864,8 +15726,8 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
     }
 
     // The Voice Area's meters are fed from the voice sum instead - notes §191
-    if (spec->postMix == true) {
-        meter_node(spec, n, value[n][0], value[n][1]);
+    if ((spec->postMix == true) && node_metered(spec->kind)) {
+        meter_node(tEngineIdx, spec, n, value[n][0], value[n][1]);
     }
 }
 
@@ -15914,9 +15776,7 @@ static void tap_pair(const tSoundEngineParams * paramsIn, int32_t node, double v
 }
 
 // notes §170
-static bool voice_is_finished(const tSoundEngineParams * paramsIn, uint32_t v, bool chainHasEnvelope) {
-    SE_LOCAL;
-
+static bool voice_is_finished(SE_ARG, const tSoundEngineParams * paramsIn, uint32_t v, bool chainHasEnvelope) {
     if (gVoice[v].gate == true) {
         return false;
     }
@@ -15938,7 +15798,7 @@ static bool voice_is_finished(const tSoundEngineParams * paramsIn, uint32_t v, b
         // Per-voice envelopes only. One after the mix is shaping the effect, not the note, and it
         // has no per-voice state to ask.
         if ((paramsIn->node[n].kind == eNodeDx) && (paramsIn->node[n].postMix == false)) {
-            if (dx_voice_sounding(paramsIn, &paramsIn->node[n], v) == true) {
+            if (dx_voice_sounding(tEngineIdx, paramsIn, &paramsIn->node[n], v) == true) {
                 return false;
             }
             continue;
@@ -15977,9 +15837,7 @@ typedef struct {
 } tStageCtx;
 
 // notes §203 - whether this sample is on the control-rate grid: one sample in four at 96 kHz
-static bool ctl_tick(double * phase) {
-    SE_LOCAL;
-
+static bool ctl_tick(SE_ARG, double * phase) {
     *phase += CTL_RATE_HZ / gSampleRateBank[SE];
 
     if (*phase >= 1.0) {
@@ -15989,9 +15847,7 @@ static bool ctl_tick(double * phase) {
     return false;
 }
 
-static void stage_smooth(const tSoundEngineParams * p, double rampSamples, tSmoothWhich which) {
-    SE_LOCAL;
-
+static void stage_smooth(SE_ARG, const tSoundEngineParams * p, double rampSamples, tSmoothWhich which) {
     // PARAMETER SMOOTHING IS PER SAMPLE, NOT PER VOICE. It tracks where a knob is, which is
     // one thing however many notes are sounding — and running it inside the voice loop would
     // advance it once per voice, so a knob would sweep faster the more keys were held.
@@ -16027,15 +15883,13 @@ static void stage_smooth(const tSoundEngineParams * p, double rampSamples, tSmoo
         if ((spec->kind == eNodeRandomA) && (spec->lfoMono == true)) {
             tRandomAShared * shared = &gRndMono[n];
 
-            shared->out = random_a_step(shared->state, &shared->seed, &shared->phase, spec, monoRate);
+            shared->out = random_a_step(tEngineIdx, shared->state, &shared->seed, &shared->phase, spec, monoRate);
         }
     }
 }
 
 // §70.13a - each control's target in engine units: 127 is one unit, the pitch stick +-1
-static void device_targets(double * target) {
-    SE_LOCAL;
-
+static void device_targets(SE_ARG, double * target) {
     target[0] = (double)atomic_load(&gMorphMilli[MORPH_GROUP_WHEEL]) / 1000.0;
     target[1] = (double)atomic_load(&gMorphMilli[MORPH_GROUP_AFTERTOUCH]) / 1000.0;
     target[2] = (double)atomic_load(&gMorphMilli[5]) / 1000.0;
@@ -16047,12 +15901,10 @@ static void device_targets(double * target) {
 }
 
 // §70.13a - every 94 samples each control moves an eighth-of-a-sixteenth of the way, in whole words
-static void device_filters_tick(void) {
-    SE_LOCAL;
-
+static void device_filters_tick(SE_ARG) {
     double target[DEVICE_CONTROLS];
 
-    device_targets(target);
+    device_targets(tEngineIdx, target);
 
     if (gDevicePrimed == false) {
         memcpy(gDeviceLevel, target, sizeof(target));
@@ -16078,22 +15930,20 @@ static void device_filters_tick(void) {
     }
 }
 
-static void stage_voices(const tSoundEngineParams * p, const tStageCtx * ctx, double value[][NODE_OUTPUTS], tSmoothWhich smooth) {
-    SE_LOCAL;
-
+static void stage_voices(SE_ARG, const tSoundEngineParams * p, const tStageCtx * ctx, double value[][NODE_OUTPUTS], tSmoothWhich smooth) {
     uint32_t n          = 0;
-    double   voiceSum[MAX_ENGINE_NODES][NODE_OUTPUTS]; // notes §221 - [k][0] per planned pair, unless unplanned
-    double   meterValue[MAX_ENGINE_NODES][2];          // the metered voice's own output - notes §191
-    bool     ctlTick    = ctl_tick(&gCtlPhaseVoice);   // notes §203
+    double   voiceSum[MAX_ENGINE_NODES][NODE_OUTPUTS];           // notes §221 - [k][0] per planned pair, unless unplanned
+    double   meterValue[MAX_ENGINE_NODES][2];                    // the metered voice's own output - notes §191
+    bool     ctlTick    = ctl_tick(tEngineIdx, &gCtlPhaseVoice); // notes §203
 
-    device_filters_tick();                             // §70.13a - once a sample, before any voice reads them
+    device_filters_tick(tEngineIdx);                             // §70.13a - once a sample, before any voice reads them
 
     // One event per sample. A chord's worth of note-ons arriving together therefore lands over
     // consecutive samples rather than all but the last being thrown away, and every note takes
     // effect where it actually arrived instead of at the next buffer boundary.
-    start_pending_steals(p);   // §15.3a - before the queue: a voice about to trig is busy
-    arp_clock(p);              // §72
-    (void)take_next_note_event(p);
+    start_pending_steals(tEngineIdx, p);   // §15.3a - before the queue: a voice about to trig is busy
+    arp_clock(tEngineIdx, p);              // §72
+    (void)take_next_note_event(tEngineIdx, p);
 
     // notes §176
     double   vibrato    = 0.0;
@@ -16112,7 +15962,7 @@ static void stage_voices(const tSoundEngineParams * p, const tStageCtx * ctx, do
     }
     double   bend       = ((double)atomic_load(&gBendMilli) / 1000.0) * p->bendSemitones;
 
-    stage_smooth(p, ctx->rampSamples, smooth);
+    stage_smooth(tEngineIdx, p, ctx->rampSamples, smooth);
 
     if (p->voiceSumPlanned == false) {
         memset(voiceSum, 0, (size_t)p->nodeCount * sizeof(voiceSum[0]));
@@ -16278,7 +16128,7 @@ static void stage_voices(const tSoundEngineParams * p, const tStageCtx * ctx, do
 
         voice->quiet    = (leaving < VOICE_SILENCE) ? (voice->quiet + 1) : 0;
 
-        bool finished = (freeRun == false) && (voice_is_finished(p, v, ctx->chainHasEnvelope) == true);
+        bool finished = (freeRun == false) && (voice_is_finished(tEngineIdx, p, v, ctx->chainHasEnvelope) == true);
 
         // notes §20
         voice->released = (finished == true) ? (voice->released + 1) : 0;
@@ -16310,22 +16160,20 @@ static void stage_voices(const tSoundEngineParams * p, const tStageCtx * ctx, do
     }
 
     for (n = 0; n < p->nodeCount; n++) {
-        if (p->node[n].postMix == false) {
-            meter_node(&p->node[n], n, meterValue[n][0], meterValue[n][1]);
+        if ((p->node[n].postMix == false) && node_metered(p->node[n].kind)) {
+            meter_node(tEngineIdx, &p->node[n], n, meterValue[n][0], meterValue[n][1]);
         }
     }
 
     gInPosVoice++;   // §37
 }
 
-static void stage_fx(const tSoundEngineParams * p, double value[][NODE_OUTPUTS]) {
-    SE_LOCAL;
-
+static void stage_fx(SE_ARG, const tSoundEngineParams * p, double value[][NODE_OUTPUTS]) {
     uint32_t n                                 = 0;
-    double   sample[SOUND_ENGINE_OUT_PAIRS][2] = {{0.0}};                // [output pair][channel]
-    bool     ctlTick                           = ctl_tick(&gCtlPhaseFx); // notes §203
+    double   sample[SOUND_ENGINE_OUT_PAIRS][2] = {{0.0}};                            // [output pair][channel]
+    bool     ctlTick                           = ctl_tick(tEngineIdx, &gCtlPhaseFx); // notes §203
 
-    sEvalVoice = 0;                                                      // notes §221
+    sEvalVoice = 0;                                                                  // notes §221
 
     // notes §183
     for (n = 0; n < p->nodeCount; n++) {
@@ -16417,8 +16265,12 @@ static void stage_fx(const tSoundEngineParams * p, double value[][NODE_OUTPUTS])
     }
 
     // §63 - the patch Volume, glided over ~10 ms so a turn does not step; it starts where it is set
+    if (gSlotGainRate != gSampleRate) {
+        gSlotGainRate = gSampleRate;
+        gSlotGainStep = 1.0 - exp(-1.0 / (0.01 * gSampleRate));
+    }
     gSlotGainNow = (gSlotGainNow < 0.0) ? p->slotGain
-                   : (gSlotGainNow + ((p->slotGain - gSlotGainNow) * (1.0 - exp(-1.0 / (0.01 * gSampleRate)))));
+                   : (gSlotGainNow + ((p->slotGain - gSlotGainNow) * gSlotGainStep));
 
     // The gain, the knee and the clamp are all PER CHANNEL. The knee especially: shaping the
     // two channels together off a common peak would make one duck when the other got loud,
@@ -16445,7 +16297,7 @@ static void stage_fx(const tSoundEngineParams * p, double value[][NODE_OUTPUTS])
         // notes §199 - and roll off at the top, as its converter and output stage do
         if (atomic_load(&gDacEmulation) == true) {
             if ((gDacCoefRate != gSampleRate) && (gSampleRate > 0.0)) {
-                dac_filter_design(gSampleRate);
+                dac_filter_design(tEngineIdx, gSampleRate);
             }
             double y = (gDacCoef[0] * *sp) + (gDacCoef[1] * gDacState[q])
                        - (gDacCoef[2] * gDacStateOut[q][0]) - (gDacCoef[3] * gDacStateOut[q][1]);
@@ -16757,7 +16609,7 @@ static void split_produce_one(tSplit * sp, const tSoundEngineParams * p, const t
     }
     gSplitVoiceAt   = at;
     gSplitProducing = true;
-    stage_voices(p, ctx, value, eSmoothVoice);
+    stage_voices(tEngineIdx, p, ctx, value, eSmoothVoice);
     gSplitProducing = false;
 
     tSplitRecord * rec = &sp->ring[at % SPLIT_RING];
@@ -16769,9 +16621,7 @@ static void split_produce_one(tSplit * sp, const tSoundEngineParams * p, const t
     atomic_store_explicit(&sp->produced, at + 1u, memory_order_release);
 }
 
-static void split_consume_one(tSplit * sp, const tSoundEngineParams * p, double rampSamples) {
-    SE_LOCAL;
-
+static void split_consume_one(SE_ARG, tSplit * sp, const tSoundEngineParams * p, double rampSamples) {
     double               value[MAX_ENGINE_NODES][NODE_OUTPUTS];
     uint64_t             at  = atomic_load_explicit(&sp->consumed, memory_order_relaxed);
 
@@ -16784,9 +16634,9 @@ static void split_consume_one(tSplit * sp, const tSoundEngineParams * p, double 
         value[sp->pairNode[k]][sp->pairLeg[k]] = rec->v[k];
     }
 
-    stage_smooth(p, rampSamples, eSmoothFx);
+    stage_smooth(tEngineIdx, p, rampSamples, eSmoothFx);
     gSplitFxAt = at + 1u;   // notes §219 - 0 means not split
-    stage_fx(p, value);
+    stage_fx(tEngineIdx, p, value);
     gSplitFxAt = 0u;
     // notes §219 - only now: the record was copied out above, and what this pass sent the voices must be
     // queued before they may produce the sample it is due at
@@ -16875,9 +16725,7 @@ static void split_wait_idle(tSplit * sp) {
 
 // notes §212 - true once the new graph's state is clear: at once where there is no worker, otherwise
 // when the worker has run the reset, the slot staying silent until then
-static bool reset_node_state_off_callback(uint64_t topology) {
-    SE_LOCAL;
-
+static bool reset_node_state_off_callback(SE_ARG, uint64_t topology) {
     tSplit * sp = &gSplit;
 
     if (sp->started == false) {
@@ -16980,9 +16828,7 @@ void sound_engine_set_input(const float *const * in, uint32_t channelCount) {
 
 // §37 - this block's input at the graph rate, for both passes, and each pass back to its first sample.
 // Only a patch that reads the jacks pays for it.
-static void input_prepare(const tSoundEngineParams * p, uint32_t frameCount) {
-    SE_LOCAL;
-
+static void input_prepare(SE_ARG, const tSoundEngineParams * p, uint32_t frameCount) {
     bool     wanted = false;
 
     for (uint32_t n = 0; n < p->nodeCount; n++) {
@@ -17074,13 +16920,13 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
 
     // notes §205 - a change of Engine Rate reaches a running engine here, between blocks
     if ((gEconomyReset == false) && (atomic_load(&gEconomy) != gEconomyApplied)) {
-        gEconomyReset = (gDeviceRate > 0.0) && (apply_sample_rate(gDeviceRate) == true);
+        gEconomyReset = (gDeviceRate > 0.0) && (apply_sample_rate(tEngineIdx, gDeviceRate) == true);
         atomic_store(&gRateChangedBank[ENGINE_DOC], true);
     }
 
     // notes §212 - its state cleared by the worker as a new graph's is, this slot silent until then
     if (gEconomyReset == true) {
-        if (reset_node_state_off_callback(ECONOMY_RESET_KEY) == false) {
+        if (reset_node_state_off_callback(tEngineIdx, ECONOMY_RESET_KEY) == false) {
             return;
         }
         reset_voices();   // a voice left sounding over reset state never finishes
@@ -17089,7 +16935,7 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
 
     // notes §218 - a NaN seen last block: the graph's state cleared as for a new one, the output stage's too
     if (atomic_load(&gNanSeen) == true) {
-        if (reset_node_state_off_callback(NAN_RESET_KEY) == false) {
+        if (reset_node_state_off_callback(tEngineIdx, NAN_RESET_KEY) == false) {
             return;
         }
         reset_voices();
@@ -17100,44 +16946,44 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
         atomic_fetch_add(&gNanRepairs, 1u);
         atomic_store(&gNanSeen, false);
     }
-    params = *read_params();
-    refresh_voice_morphs(params.build);
+    const tSoundEngineParams * pp = read_params(tEngineIdx);   // notes §231 - copied only to clamp the voice count
+    refresh_voice_morphs(tEngineIdx, pp->build);
 
     // notes §209 - a patch arriving brings its own current note; until a key is played, that is the key
-    if (params.storedNoteSeq != gStoredNoteSeen) {
-        gStoredNoteSeen = params.storedNoteSeq;
+    if (pp->storedNoteSeq != gStoredNoteSeen) {
+        gStoredNoteSeen = pp->storedNoteSeq;
 
-        if (params.storedNote >= 0) {
-            gLastKey = params.storedNote;
+        if (pp->storedNote >= 0) {
+            gLastKey = pp->storedNote;
         }
     }
 
     // §26.2.2 - new tables, so every merged node is stale. Once per build, not once per block.
-    if (gMergedBuild != params.build) {
-        gMergedBuild = params.build;
+    if (gMergedBuild != pp->build) {
+        gMergedBuild = pp->build;
 
         for (uint32_t v = 0; v < MAX_VOICES; v++) {
-            merge_voice_nodes(v, &params);
+            merge_voice_nodes(v, pp);
         }
 
-        merge_last_nodes(&params);
+        merge_last_nodes(pp);
     }
     tPerfStart * perfStart = &gPerfStartBank[ENGINE_DOC];
 
-    if ((params.topology != gSeenTopology) && (perfStart->holding == true)) {
+    if ((pp->topology != gSeenTopology) && (perfStart->holding == true)) {
         perfStart->quietFrames = 0.0;   // notes §216 - a patch still arriving
     }
 
-    if ((params.topology != gSeenTopology) || (gPerfReset == true)) {
+    if ((pp->topology != gSeenTopology) || (gPerfReset == true)) {
         // notes §212 - the first graph finds the state as engine_prime() cleared it; a later one has
         // the clearing done by the worker, this slot silent until it is
-        if ((gSeenTopology != 0u) && (reset_node_state_off_callback(params.topology) == false)) {
+        if ((gSeenTopology != 0u) && (reset_node_state_off_callback(tEngineIdx, pp->topology) == false)) {
             return;
         }
         // notes §171
         LOG_DEBUG("TOPOLOGY CHANGE %llu -> %llu, nodes %u, tap %d — delay and reverb buffers cleared\n",
-                  (unsigned long long)gSeenTopology, (unsigned long long)params.topology,
-                  (unsigned)params.nodeCount, params.tap);
+                  (unsigned long long)gSeenTopology, (unsigned long long)pp->topology,
+                  (unsigned)pp->nodeCount, pp->tap);
 
         // notes §171 - a new patch, or a re-cabled one, starts with no voice playing: a gate left open by
         // the old patch (a self-playing one sends its own notes) would otherwise open the new patch's
@@ -17145,7 +16991,7 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
         if (gSeenTopology != 0u) {
             reset_voices();
         }
-        gSeenTopology = params.topology;
+        gSeenTopology = pp->topology;
         gPerfReset    = false;
 
         // notes §207 - the status figures start again with the patch on show
@@ -17161,31 +17007,31 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
     }
     // notes §172
 
-    if ((params.tap < 0) && (atomic_load(&gHasChain) == false)) {
+    if ((pp->tap < 0) && (atomic_load(&gHasChain) == false)) {
         return;   // notes §224 - a slot of senders alone has no tap and still runs
     }
 
     // A snapshot that has never been published carries a voice count of zero, and zero voices render
     // silence — which would look exactly like the engine being broken. One voice is the safe reading
     // of "not told yet", and it is what the engine did before it could count.
-    if (params.voiceCount < 1) {
-        params.voiceCount = 1;
-    } else if (params.voiceCount > MAX_VOICES) {
-        params.voiceCount = MAX_VOICES;
+    if ((pp->voiceCount < 1) || (pp->voiceCount > MAX_VOICES)) {
+        params            = *pp;
+        params.voiceCount = (params.voiceCount < 1) ? 1 : MAX_VOICES;
+        pp                = &params;
     }
 
     // notes §173
-    for (n = 0; n < params.nodeCount; n++) {
-        if (  (  (params.node[n].kind == eNodeEnv) || (params.node[n].kind == eNodeDx)
-              || ((params.node[n].kind == eNodeSampler) && sampler_self_released(&params.node[n])))  // notes §213
-           && (params.node[n].postMix == false)) {
+    for (n = 0; n < pp->nodeCount; n++) {
+        if (  (  (pp->node[n].kind == eNodeEnv) || (pp->node[n].kind == eNodeDx)
+              || ((pp->node[n].kind == eNodeSampler) && sampler_self_released(&pp->node[n])))  // notes §213
+           && (pp->node[n].postMix == false)) {
             chainHasEnvelope = true;   // a DXRouter's Operators carry their own envelopes (§14)
             break;
         }
     }
 
     // notes §206 - drone mode runs voice 0 at rest only in a patch that can sound there
-    bool droneMode = (atomic_load(&gDroneMode) == true) && ((params.restLive == true) || (drone_always() == true));
+    bool droneMode = (atomic_load(&gDroneMode) == true) && ((pp->restLive == true) || (drone_always() == true));
 
     atomic_store(&gVoice0Free, free_voice_runs(0, chainHasEnvelope, droneMode));
 
@@ -17204,7 +17050,7 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
     if (engine_no_free_run() == false) {
         double idleSamples = (double)frameCount * (double)gOversample;
 
-        for (uint32_t v = 0; v < params.voiceCount; v++) {
+        for (uint32_t v = 0; v < pp->voiceCount; v++) {
             // notes §175
             bool rendered = (gVoice[v].sounding == true) || (free_voice_runs(v, chainHasEnvelope, droneMode) == true);
 
@@ -17212,8 +17058,8 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
                 continue;
             }
 
-            for (n = 0; n < params.nodeCount; n++) {
-                const tEngineNode * idle = &params.node[n];
+            for (n = 0; n < pp->nodeCount; n++) {
+                const tEngineNode * idle = &pp->node[n];
                 double              step = 0.0;
 
                 if ((idle->kind == eNodeOsc) || (idle->kind == eNodeOscShp)) {
@@ -17241,11 +17087,11 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
     // §15.4 - a constant glide rate: the time is per octave, so this is semitones per sample.
     double    envelopeStep = 1.0 / (ENVELOPE_SECONDS * gSampleRate);
     double    rampSamples  = PARAM_RAMP_SAMPLES * gSampleRate / G2_ENGINE_SAMPLE_RATE; // the glide's length in samples
-    double    glideStep    = (params.glideSeconds > 0.0)
-                          ? (12.0 / (params.glideSeconds * gSampleRate)) : 0.0;
+    double    glideStep    = (pp->glideSeconds > 0.0)
+                          ? (12.0 / (pp->glideSeconds * gSampleRate)) : 0.0;
     tStageCtx ctx          = {chainHasEnvelope, droneMode, envelopeStep, rampSamples, glideStep};
 
-    input_prepare(&params, frameCount);
+    input_prepare(tEngineIdx, pp, frameCount);
 
     // notes §202 - split this block if the graph allows; a new graph or mode starts a fresh ring
     uint32_t  splitMode    = split_mode_of(atomic_load(&gSplitMode));
@@ -17259,14 +17105,14 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
 
         memcpy(oldNode, sp->pairNode, sizeof(oldNode));
         memcpy(oldLeg, sp->pairLeg, sizeof(oldLeg));
-        split = (split_plan(&params, sp) == true) && ((splitMode == eSplitInline) || (sp->started == true));
+        split = (split_plan(pp, sp) == true) && ((splitMode == eSplitInline) || (sp->started == true));
 
         bool     samePairs = (oldCount == sp->pairCount)
                              && (memcmp(oldNode, sp->pairNode, sizeof(oldNode)) == 0) && (memcmp(oldLeg, sp->pairLeg, sizeof(oldLeg)) == 0);
 
         if (  (split == true)
-           && ((sp->primed == false) || (samePairs == false) || (sp->primedTopology != params.topology) || (sp->primedMode != splitMode))) {
-            split_prime(sp, params.topology, splitMode);
+           && ((sp->primed == false) || (samePairs == false) || (sp->primedTopology != pp->topology) || (sp->primedMode != splitMode))) {
+            split_prime(sp, pp->topology, splitMode);
         }
     }
     sp->primed = split;
@@ -17275,7 +17121,7 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
         sp->resetJob = false;
         sp->doc      = gDoc;
         sp->slot     = (int32_t)engine_current_slot();
-        sp->params   = &params;
+        sp->params   = pp;
         sp->ctx      = ctx;
         sp->count    = (uint64_t)frameCount * gOversample;
         atomic_store_explicit(&sp->busy, true, memory_order_release);
@@ -17292,13 +17138,13 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
             double value[MAX_ENGINE_NODES][NODE_OUTPUTS];
 
             if (split == false) {
-                stage_voices(&params, &ctx, value, eSmoothAll);
-                stage_fx(&params, value);
+                stage_voices(tEngineIdx, pp, &ctx, value, eSmoothAll);
+                stage_fx(tEngineIdx, pp, value);
             } else {
                 if (splitMode == eSplitInline) {
-                    split_produce_one(sp, &params, &ctx);
+                    split_produce_one(sp, pp, &ctx);
                 }
-                split_consume_one(sp, &params, rampSamples);
+                split_consume_one(tEngineIdx, sp, pp, rampSamples);
             }
         }
 
