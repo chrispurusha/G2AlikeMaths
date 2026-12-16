@@ -1496,8 +1496,10 @@ static uint32_t             gVoiceMorphsSeenBank[SOUND_ENGINE_MAX_ENGINES];     
 #define gVoiceMorphsSeen      (gVoiceMorphsSeenBank[SE])
 static bool                 gVoiceMorphsUsableBank[SOUND_ENGINE_MAX_ENGINES];         // audio thread only
 #define gVoiceMorphsUsable    (gVoiceMorphsUsableBank[SE])
-static uint8_t              gLastRowBank[SOUND_ENGINE_MAX_ENGINES][eAxisCount];       // audio thread only
+static uint8_t              gLastRowBank[SOUND_ENGINE_MAX_ENGINES][eAxisCount];       // the voice pass's: the latest note's rows
 #define gLastRow              (gLastRowBank[SE])
+static uint8_t              gFxRowBank[SOUND_ENGINE_MAX_ENGINES][eAxisCount];         // notes §232 - the FX pass's copy, one sample at a time
+#define gFxRow                (gFxRowBank[SE])
 // §26.2.2 - the merged nodes themselves, remade when a voice takes a note and when the tables change.
 // Audio thread only. The `Last` pair is what a post-mix node plays, which follows the latest note.
 static tEngineNode          gMergedNodeBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_VOICE_NODES];
@@ -3631,9 +3633,8 @@ static void voice_start_note(SE_ARG, uint32_t chosen, int32_t note, uint8_t velo
     gLastRow[eAxisVelocity]   = voice->row[eAxisVelocity];
     gLastRow[eAxisKey]        = voice->row[eAxisKey];
 
-    // §26.2.2 - this voice's rows have just changed, and gLastRow with them
+    // §26.2.2 - this voice's rows have just changed; the post-mix nodes follow in the FX pass (notes §232)
     merge_voice_nodes((uint32_t)(voice - &gVoice[0]), params);
-    merge_last_nodes(params);
 }
 
 static void voice_note_on(SE_ARG, int32_t note, uint8_t velocity, const tSoundEngineParams * params) {
@@ -8551,7 +8552,7 @@ static const tEngineNode * voice_morph_node(SE_ARG, tMorphAxis axis, const tEngi
     if ((gVoiceMorphsUsable == false) || (table->column[n] < 0)) {
         return base;
     }
-    uint8_t             row   = (base->postMix == true) ? gLastRow[axis] : gVoice[voice].row[axis];
+    uint8_t             row   = (base->postMix == true) ? gFxRow[axis] : gVoice[voice].row[axis];
 
     return &table->node[row][table->column[n]];
 }
@@ -8563,12 +8564,12 @@ static const tDxOperator * voice_morph_ops(SE_ARG, tMorphAxis axis, const tEngin
     if ((gVoiceMorphsUsable == false) || (table->dxSlot[n] < 0)) {
         return NULL;
     }
-    uint8_t             row   = (base->postMix == true) ? gLastRow[axis] : gVoice[voice].row[axis];
+    uint8_t             row   = (base->postMix == true) ? gFxRow[axis] : gVoice[voice].row[axis];
 
     return table->dxOp[row][table->dxSlot[n]];
 }
 
-// §26.2.2 - the merged nodes for one set of axis rows. `rows` is a voice's pair, or gLastRow for the
+// §26.2.2 - the merged nodes for one set of axis rows. `rows` is a voice's pair, or gFxRow for the
 // post-mix nodes, which follow the latest note.
 static void merge_nodes_for(SE_ARG, const tSoundEngineParams * params, const uint8_t * rows,
                             tEngineNode * outNode, tDxOperator(*outOps)[DX_OPERATORS]) {
@@ -8632,7 +8633,7 @@ static void merge_last_nodes(const tSoundEngineParams * params) {
     if ((gVoiceMorphsUsable == false) || (gVoiceMorphsAudio.mergedCount == 0u)) {
         return;
     }
-    merge_nodes_for(tEngineIdx, params, gLastRow, gMergedLast, gMergedLastOps);
+    merge_nodes_for(tEngineIdx, params, gFxRow, gMergedLast, gMergedLastOps);
 }
 
 // §26.2.2 - the node a voice plays where BOTH axes move it. Where only one does, or neither, the
@@ -16168,11 +16169,16 @@ static void stage_voices(SE_ARG, const tSoundEngineParams * p, const tStageCtx *
     gInPosVoice++;   // §37
 }
 
-static void stage_fx(SE_ARG, const tSoundEngineParams * p, double value[][NODE_OUTPUTS]) {
+static void stage_fx(SE_ARG, const tSoundEngineParams * p, double value[][NODE_OUTPUTS], const uint8_t * rows) {
     uint32_t n                                 = 0;
     double   sample[SOUND_ENGINE_OUT_PAIRS][2] = {{0.0}};                            // [output pair][channel]
     bool     ctlTick                           = ctl_tick(tEngineIdx, &gCtlPhaseFx); // notes §203
 
+    // notes §232 - the latest note's rows as the voice pass had them at this sample, and the post-mix merges with them
+    if (memcmp(gFxRow, rows, sizeof(gFxRow)) != 0) {
+        memcpy(gFxRow, rows, sizeof(gFxRow));
+        merge_last_nodes(p);
+    }
     sEvalVoice = 0;                                                                  // notes §221
 
     // notes §183
@@ -16450,7 +16456,8 @@ void sound_engine_set_audio_workgroup(void * workgroup) {
 #define SPLIT_MAX_PAIRS    (32u)    // voice-sum values one record carries
 
 typedef struct {
-    double v[SPLIT_MAX_PAIRS];
+    double  v[SPLIT_MAX_PAIRS];
+    uint8_t rows[eAxisCount];   // notes §232 - gLastRow as this sample's voice pass left it
 } tSplitRecord;
 
 typedef struct {
@@ -16493,11 +16500,11 @@ static _Atomic bool     gOfflineBank[SOUND_ENGINE_MAX_ENGINES];
 
 static _Atomic uint32_t gSplitModeBank[SOUND_ENGINE_MAX_ENGINES];
 #define gSplitMode    (gSplitModeBank[SE])
-// Stored one up, so the bank's zeroed start reads as the default, threaded
+// Stored one up, so the bank's zeroed start reads as the default, serial (notes §202: one thread unless asked)
 #define SPLIT_MODE_STORED(mode)    ((mode) + 1u)
 
 static uint32_t split_mode_of(uint32_t stored) {
-    return (stored == 0u) ? (uint32_t)eSplitThreaded : (stored - 1u);
+    return (stored == 0u) ? (uint32_t)eSplitSerial : (stored - 1u);
 }
 
 static void split_pause(void) {
@@ -16618,6 +16625,8 @@ static void split_produce_one(tSplit * sp, const tSoundEngineParams * p, const t
         rec->v[k] = value[sp->pairNode[k]][sp->pairLeg[k]];
     }
 
+    memcpy(rec->rows, gLastRow, sizeof(rec->rows));
+
     atomic_store_explicit(&sp->produced, at + 1u, memory_order_release);
 }
 
@@ -16634,9 +16643,13 @@ static void split_consume_one(SE_ARG, tSplit * sp, const tSoundEngineParams * p,
         value[sp->pairNode[k]][sp->pairLeg[k]] = rec->v[k];
     }
 
+    uint8_t              rows[eAxisCount];
+
+    memcpy(rows, rec->rows, sizeof(rows));
+
     stage_smooth(tEngineIdx, p, rampSamples, eSmoothFx);
     gSplitFxAt = at + 1u;   // notes §219 - 0 means not split
-    stage_fx(tEngineIdx, p, value);
+    stage_fx(tEngineIdx, p, value, rows);
     gSplitFxAt = 0u;
     // notes §219 - only now: the record was copied out above, and what this pass sent the voices must be
     // queued before they may produce the sample it is due at
@@ -16644,9 +16657,14 @@ static void split_consume_one(SE_ARG, tSplit * sp, const tSoundEngineParams * p,
 }
 
 // A fresh ring holds SPLIT_LAG silent records, which is the lag.
-static void split_prime(tSplit * sp, uint64_t topology, uint32_t mode) {
+static void split_prime(SE_ARG, tSplit * sp, uint64_t topology, uint32_t mode) {
     sp->primed         = true;
     memset(sp->ring, 0, sizeof(sp->ring));
+
+    for (uint32_t r = 0; r < SPLIT_RING; r++) {
+        memcpy(sp->ring[r].rows, gLastRow, sizeof(sp->ring[r].rows));   // notes §232 - the lag plays the rows already in force
+    }
+
     atomic_store(&sp->consumed, 0u);
     atomic_store(&sp->produced, (uint64_t)SPLIT_LAG);
     sp->primedTopology = topology;
@@ -17112,7 +17130,7 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
 
         if (  (split == true)
            && ((sp->primed == false) || (samePairs == false) || (sp->primedTopology != pp->topology) || (sp->primedMode != splitMode))) {
-            split_prime(sp, pp->topology, splitMode);
+            split_prime(tEngineIdx, sp, pp->topology, splitMode);
         }
     }
     sp->primed = split;
@@ -17139,7 +17157,7 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
 
             if (split == false) {
                 stage_voices(tEngineIdx, pp, &ctx, value, eSmoothAll);
-                stage_fx(tEngineIdx, pp, value);
+                stage_fx(tEngineIdx, pp, value, gLastRow);
             } else {
                 if (splitMode == eSplitInline) {
                     split_produce_one(sp, pp, &ctx);
@@ -17559,6 +17577,7 @@ static void engine_reset_state(void) {
     memset(&gVoiceMorphsSeen, 0, sizeof(gVoiceMorphsSeen));
     memset(&gVoiceMorphsUsable, 0, sizeof(gVoiceMorphsUsable));
     memset(&gLastRow, 0, sizeof(gLastRow));
+    memset(&gFxRow, 0, sizeof(gFxRow));
     memset(&gBuildSerial, 0, sizeof(gBuildSerial));
     memset(&gAxisProbe, 0, sizeof(gAxisProbe));
     memset(&gSustainPedal, 0, sizeof(gSustainPedal));
