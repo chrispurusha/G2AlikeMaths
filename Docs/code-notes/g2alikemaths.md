@@ -30,3 +30,11 @@ order under the database's write lock at commit, so a commit cannot fail part wa
    a block apart (ModAlike's test caught it). So `g2am_lfo_link()` only posts the request, and `g2am_render()`
    makes it before the block, when both slots stand at the same sample - re-making it on 8 blocks, so a patch
    rebuild that resets the state in between does not lose it, and waiting while a module has not started.
+9. **Offline (`g2am_set_offline()`).** Two things are left to threads in real time. A new graph's state is cleared by
+   the slot's worker, the slot silent until it has run (G2Alike's sound-engine-notes §212), and a change of rate or
+   economy, a moved morph or a CtrlSend's variation reach the snapshot through the rebuild worker's 4 ms poll (§5).
+   A render faster than real time can get far ahead of either: the Phaser test rendered its whole second of silence
+   on Windows CI before the worker ran, and two slots came alive in different blocks, their LFOs apart. Offline, the
+   engine clears the state in the render (sound-engine-notes §230) and `g2am_render()` does the rebuild worker's
+   check itself, before the block and after it, while the worker skips its own. So an offline render depends on
+   nothing but the calls made. Set it while not rendering; `g2am_create()` starts real time.

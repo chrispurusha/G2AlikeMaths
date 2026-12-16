@@ -226,7 +226,15 @@ check(e, g2am_set_economy(e, 1));        // the device's rate below 88.2 kHz: no
 check(e, g2am_set_fixed_point(e, 1));    // the Phaser, Chorus and Flanger on the G2's 24-bit step
 check(e, g2am_set_output_stage(e, 0));   // flat outputs; on (the default) rolls the top off as the G2 does
 int frames_late = g2am_latency(e);       // 31 at 44.1/48 kHz, 0 at 88.2 kHz and above or with economy
+check(e, g2am_set_offline(e, 1));        // rendering faster than real time: see below
 ```
+
+**Offline.** In real time a new graph stays silent for a moment while a worker thread clears its state, and some
+changes reach the engine through a thread polling every 4 ms; rendered faster than real time, a render can get far
+ahead of both, so its first second may be silent and two slots may start a block apart. For a bounce, an export or a
+test, set offline before rendering (not while a render is running): then every change sounds from the next block, and
+the samples depend only on the calls made, never on how fast the machine is. It makes `g2am_render()` do that work
+itself, so leave it off (the default) on a real-time audio thread.
 
 ## 10. Tests
 

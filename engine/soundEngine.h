@@ -175,6 +175,9 @@ typedef enum {
 void sound_engine_set_split_mode(uint32_t mode);
 bool sound_engine_split_threaded(void);
 
+// sound-engine-notes §230 - rendering faster than real time: a new graph sounds from its first block
+void sound_engine_set_offline(bool on);
+
 // sound-engine-notes §208 - the output device's os_workgroup_t, which the voice threads join; NULL withdraws it
 void sound_engine_set_audio_workgroup(void * workgroup);
 

@@ -65,6 +65,7 @@ static g2am_engine * make_engine(int extensions) {
     g2am_engine * e    = g2am_create(&config);
 
     CHECK(e != NULL, "g2am_create: %s", g2am_last_error(NULL));
+    OK(e, g2am_set_offline(e, 1));   // every test renders faster than real time
     return e;
 }
 
@@ -443,6 +444,62 @@ static void test_fx_input(void) {
     g2am_destroy(e);
 }
 
+// Offline, a new graph and a change of economy sound from the very next block: nothing waits on a thread
+static void test_offline(void) {
+    printf("offline rendering\n");
+    g2am_engine * e = make_engine(0);   // offline already
+    float         buf[BLOCK];
+
+    REFUSED(e, g2am_set_offline(e, 2));
+    OK(e, g2am_module_add(e, 0, "fx", 1, "2-In"));
+    OK(e, g2am_module_add(e, 0, "fx", 3, "2-Out"));
+    OK(e, g2am_param_set(e, 0, "fx", 1, 2, 0, 0));
+    OK(e, g2am_cable_add(e, 0, "fx", 1, 0, 1, 3, 0));
+    OK(e, g2am_commit(e));
+    render_with_input(e, buf, BLOCK);
+    CHECK(rms(buf, BLOCK) > 0.01, "the first graph's first block is silent");
+
+    for (int pass = 0; pass < 20; pass++) {   // a new graph each time: in real time each starts silent
+        if (pass % 2 == 0) {   // a Phaser between them
+            OK(e, g2am_module_add(e, 0, "fx", 2, "Phaser"));
+            OK(e, g2am_cable_remove(e, 0, "fx", 1, 0, 1, 3, 0));
+            OK(e, g2am_cable_add(e, 0, "fx", 1, 0, 1, 2, 0));
+            OK(e, g2am_cable_add(e, 0, "fx", 2, 0, 1, 3, 0));
+        } else {               // and out again, its cables with it
+            OK(e, g2am_module_remove(e, 0, "fx", 2));
+            OK(e, g2am_cable_add(e, 0, "fx", 1, 0, 1, 3, 0));
+        }
+        OK(e, g2am_commit(e));
+        render_with_input(e, buf, BLOCK);
+        CHECK(rms(buf, BLOCK) > 0.001, "pass %d: a new graph's first block is silent", pass);
+    }
+
+    OK(e, g2am_set_economy(e, 1));
+    render_with_input(e, buf, BLOCK);   // the block the change of rate is made in
+    render_with_input(e, buf, BLOCK);
+    CHECK(rms(buf, BLOCK) > 0.001, "economy on: the block after the change is silent");
+    g2am_destroy(e);
+
+    // In real time a new graph's reset goes to the slot's worker; destroying the engine straight after must wait
+    // for it, or the worker reads the freed document (a crash, once the worker was late enough)
+    for (int round = 0; round < 8; round++) {
+        e = make_engine(0);
+        OK(e, g2am_set_offline(e, 0));
+        OK(e, g2am_module_add(e, 0, "fx", 1, "2-In"));
+        OK(e, g2am_module_add(e, 0, "fx", 3, "2-Out"));
+        OK(e, g2am_cable_add(e, 0, "fx", 1, 0, 1, 3, 0));
+        OK(e, g2am_commit(e));
+        render_with_input(e, buf, BLOCK);
+        OK(e, g2am_module_add(e, 0, "fx", 2, "Phaser"));
+        OK(e, g2am_cable_remove(e, 0, "fx", 1, 0, 1, 3, 0));
+        OK(e, g2am_cable_add(e, 0, "fx", 1, 0, 1, 2, 0));
+        OK(e, g2am_cable_add(e, 0, "fx", 2, 0, 1, 3, 0));
+        OK(e, g2am_commit(e));
+        render_with_input(e, buf, BLOCK);   // hands the reset to the worker
+        g2am_destroy(e);
+    }
+}
+
 static void test_latency(void) {
     printf("latency, as reported and as measured\n");
     double rates[] = {44100.0, 48000.0, 88200.0, 96000.0, 192000.0, 44100.0, 48000.0};
@@ -456,19 +513,13 @@ static void test_latency(void) {
         long          k = 0, at = -1;
         double        best = 0.0;
 
+        OK(e, g2am_set_offline(e, 1));   // the change of rate below is made in the first block, not by a thread
         OK(e, g2am_module_add(e, 0, "fx", 1, "2-In"));
         OK(e, g2am_module_add(e, 0, "fx", 3, "2-Out"));
         OK(e, g2am_param_set(e, 0, "fx", 1, 2, 0, 0));
         OK(e, g2am_cable_add(e, 0, "fx", 1, 0, 1, 3, 0));
         OK(e, g2am_set_economy(e, (r >= 5) ? 1 : 0));
         OK(e, g2am_commit(e));
-
-        // a change of rate clears the patch's state through the library's worker, every 4 ms: let it, as real
-        // time would, before measuring
-        for (int settle = 0; settle < 5; settle++) {
-            g2am_render(e, NULL, 0, out, 2, BLOCK);
-            usleep(10000);
-        }
 
         for (int b = 0; b < 60; b++) {
             for (int i = 0; i < BLOCK; i++, k++) {
@@ -697,6 +748,7 @@ int main(void) {
     test_variations();
     test_performance();
     test_fx_input();
+    test_offline();
     test_latency();
     test_lfo_link("Flanger");
     test_lfo_link("Phaser");

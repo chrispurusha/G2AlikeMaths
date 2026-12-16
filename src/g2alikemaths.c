@@ -142,6 +142,7 @@ struct g2am_engine {
     bool             rebuildRunning;
     atomic_bool      rebuildStop;
     atomic_bool      morphDirty;
+    atomic_bool      offline;         // notes §9 - the render does the worker's polling itself
 };
 
 static _Thread_local char sCreateError[256];
@@ -262,16 +263,22 @@ static void rebuild(g2am_engine * e) {
     pthread_mutex_unlock(&e->rebuildMutex);
 }
 
+static void rebuild_if_due(g2am_engine * e) {
+    bool rate = sound_engine_take_rate_changed();
+
+    if ((atomic_exchange(&e->morphDirty, false) == true) || (rate == true) || sound_engine_variation_pending()) {
+        rebuild(e);
+    }
+}
+
 static void * rebuild_worker(void * arg) {
     g2am_engine * e = (g2am_engine *)arg;
 
     enter(e);
 
     while (atomic_load(&e->rebuildStop) == false) {
-        bool rate = sound_engine_take_rate_changed();
-
-        if ((atomic_exchange(&e->morphDirty, false) == true) || (rate == true) || sound_engine_variation_pending()) {
-            rebuild(e);
+        if (atomic_load(&e->offline) == false) {   // notes §9
+            rebuild_if_due(e);
         }
         usleep(G2AM_REBUILD_POLL_US);
     }
@@ -337,6 +344,7 @@ g2am_engine * g2am_create(const g2am_config * config) {
     note_stack_all_off();
     sound_engine_set_economy(false);           // notes §1 - the graph at 96 kHz, as the G2
     sound_engine_set_split_mode(eSplitSerial);
+    sound_engine_set_offline(false);           // a claimed engine may have been an offline instance's
 
     for (int slot = 0; slot < MAX_SLOTS; slot++) {
         init_patch((uint32_t)slot);
@@ -1124,6 +1132,11 @@ void g2am_render(g2am_engine * e, const float * const * in, int in_count, float 
     enter(e);
     out_count = (out_count < 0) ? 0 : ((out_count > 4) ? 4 : out_count);
 
+    bool offline = atomic_load(&e->offline);
+
+    if (offline == true) {
+        rebuild_if_due(e);   // notes §9 - what the worker would have done by now
+    }
     make_link(e);
 
     uint32_t count = take_events(e, frames);
@@ -1139,6 +1152,10 @@ void g2am_render(g2am_engine * e, const float * const * in, int in_count, float 
 
     if (pos < frames) {
         render_span(e, in, in_count, out, out_count, pos, frames - pos);
+    }
+
+    if (offline == true) {
+        rebuild_if_due(e);   // a change of rate this block raised, ready for the next
     }
 }
 
@@ -1166,6 +1183,21 @@ int g2am_set_fixed_point(g2am_engine * e, int on) {
     }
     enter(e);
     sound_engine_set_fixed_point(on != 0);
+    return ok(e);
+}
+
+// notes §9 - the caller has stopped rendering
+int g2am_set_offline(g2am_engine * e, int on) {
+    if (e == NULL) {
+        return -1;
+    }
+
+    if ((on != 0) && (on != 1)) {
+        return fail(e, "offline %d: 0 or 1", on);
+    }
+    enter(e);
+    atomic_store(&e->offline, on != 0);
+    sound_engine_set_offline(on != 0);
     return ok(e);
 }
 

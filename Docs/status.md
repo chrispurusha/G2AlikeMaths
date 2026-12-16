@@ -2,7 +2,7 @@
 
 What is built and working. Updated with every change; when this and `api.md` disagree, this is right.
 
-**2026-11-13: the core is built and passes `make test`** (679 checks) on macOS. First user: AllAlike's ModAlike
+**2026-11-13: the core is built and passes `make test`** (679 checks) on macOS; 928 since 2026-12-16, checked on Windows, macOS still to run. First user: AllAlike's ModAlike
 (an effect plug-in: In 1/2 through the FX area). The engine is G2Alike V1.0.5's,
 copied by `./sync-from-g2alike` (`engine/VERSION`). Since 2026-12-08 the engine itself lives in `engine/` and G2Alike compiles it from here; only its patch database and tables are copied, into `g2alike/` (`g2alike/VERSION`).
 
@@ -20,6 +20,8 @@ copied by `./sync-from-g2alike` (`engine/VERSION`). Since 2026-12-08 the engine 
 | Latency (`g2am_latency`) | Built, tested at 44.1-192 kHz |
 | LFO link (`g2am_lfo_link`, extension) | Built, tested (Phaser, Flanger) |
 | Economy, fixed point, output stage (`g2am_set_*`) | Built, tested; fixed point covers the Phaser, Chorus and Flanger only |
+| Offline rendering (`g2am_set_offline`) | 2026-12-16: built, tested; `make test` runs every engine offline. A new graph, a change of rate or economy, morphs and variations land at a fixed block, never on a thread's timing (code-notes §9) |
+| Destroy while a worker job is queued | 2026-12-16: fixed - detaching waits for each slot's worker, which read the freed document if it ran late (G2Alike `sound-engine-notes.md` §230); tested by destroying straight after a new graph, 8 times |
 | Optional audio device layer (miniaudio) | Not started; calls return failure |
 | Build: Makefile, static and shared library | Done (`make`, `make static`, `make test`, `make example`); only `g2am_*` exported; `ARCHS=` universal, `BUILD=` folder, `ENGINES=` engines reserved (default 128, ~5 MB of zero-fill each) |
 | Build: CMakeLists.txt | Not started |
@@ -27,8 +29,8 @@ copied by `./sync-from-g2alike` (`engine/VERSION`). Since 2026-12-08 the engine 
 | CI (`.github/workflows/test.yml`) | 2026-12-14 (2913c90): Linux and Windows passed; the macOS job never started - GitHub had no macOS arm64 runner free and cancelled it after 15 minutes; re-run it |
 | Examples | `examples/play_note.c` |
 | macOS | Builds and passes |
-| Windows | MSYS2 UCRT64 job in `.github/workflows/test.yml`; static library only, its objects archived unmerged (`ld -r` breaks COFF relocations), so the engine's names stay global there; `make test` 677 of 679 - the LFO link's "in step" checks, as on Linux |
-| Linux | Builds (gcc 14, arm64, with `-include stdint.h`); `make test` 677-678 of 679 - the LFO link's "in step" checks, see `exchange.md` 2026-12-12 |
+| Windows | MSYS2 UCRT64 job in `.github/workflows/test.yml`; static library only, its objects archived unmerged (`ld -r` breaks COFF relocations), so the engine's names stay global there. 2026-12-16: `make test` 928 of 928 on 10 runs under MSYS2 UCRT64 gcc 16.2 (x64 under emulation on Windows 11 arm64), and with the slot's worker held back 50 and 200 ms. Before, the same machine failed the LFO link's "in step" checks on about 2% of runs; "the Phaser passes nothing" (CI run 5) and those were the render outrunning the workers, now offline |
+| Linux | Builds (gcc 14, arm64, with `-include stdint.h`); the LFO link's "in step" failures of `exchange.md` 2026-12-12 had the same cause as Windows'; not yet re-run |
 
 Known limits:
 

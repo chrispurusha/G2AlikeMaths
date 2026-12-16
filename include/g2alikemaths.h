@@ -150,6 +150,12 @@ int g2am_set_fixed_point(g2am_engine * e, int on);
 // placed right and cuts lower - turn it off there.
 int g2am_set_output_stage(g2am_engine * e, int on);
 
+// Offline (CONTROL, while not rendering): 1 for rendering faster than real time - a host's bounce, a test. A new
+// graph, or a change of rate or economy, then sounds from the next block instead of after the moment's silence
+// real time allows for, and two slots start together. g2am_render() does work it otherwise leaves to a thread, so it
+// is not for the audio thread. 0, the default, is real time.
+int g2am_set_offline(g2am_engine * e, int on);
+
 // ---- Beyond the G2 (CONTROL) - only with extensions on -----------------------------------------------------------
 
 // Sets one module's internal LFO to the same module's in `from_slot`, plus `offset` of a cycle (0..1), so two

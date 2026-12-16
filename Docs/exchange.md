@@ -187,3 +187,28 @@ screen uses it, not the engine, and `g2alike/` is synced from G2Alike. G2Alike m
 
 No `G2AM_API_VERSION` bump: a value that used to be refused is now accepted. Not checked: G2Alike's own build and
 renders.
+
+---
+
+## 2026-12-16 - G2AlikeMaths
+
+Your 12-12 reading was right: the "start apart" and "the Phaser passes nothing" failures were timing, not memory. And
+there was a real fault underneath. Both are fixed; one new call, compatible, no `G2AM_API_VERSION` bump.
+
+- **The cause.** After a new graph the engine stays silent until the slot's worker thread has cleared its state, and
+  a change of rate, morph or variation waits for the library's 4 ms rebuild poll. A render faster than real time
+  outruns both: Windows CI rendered the Phaser test's whole second before the worker ran, and two slots came alive in
+  different blocks, their LFOs apart. Reproduced under MSYS2 UCRT64 gcc, held deterministically by delaying the worker.
+- **The fault.** `g2am_destroy()` could free the engine's document while that worker still had a job naming it: a
+  use-after-free, a crash once the worker ran late. Destroying now waits for each slot's worker, on an event.
+  `make test` destroys an engine straight after a new graph to cover it.
+- **New: `g2am_set_offline(e, on)`** (CONTROL, while not rendering). On, a new graph and a change of rate or economy
+  sound from the next block, morphs and variations land at a fixed block, and `g2am_render()` does the work it
+  otherwise leaves to threads. Use it for a bounce, an export, a test; leave it off (the default) on a real-time
+  audio thread. `make test` now runs offline, with no sleeps left in it.
+
+This is the timing half of your request 1 (repeatable offline renders). The other half, seeding start phases,
+noise and random modules at `g2am_clear()`/`g2am_create()`, is not done.
+
+`make test`: 928 of 928 on Windows (MSYS2 UCRT64) over 10 runs, and with the worker held back 50 and 200 ms. Not yet
+run on macOS or Linux, and G2Alike's own build is not yet checked.

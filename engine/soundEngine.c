@@ -16625,11 +16625,19 @@ typedef struct {
     uint64_t                   resetTopology; // audio thread: the graph it was asked for, 0 none
     uint64_t                   resetAsked;    // audio thread
     _Atomic uint64_t           resetDone;     // the worker, once that reset has run
+    // notes §230 - signalled when `busy` clears, only while a thread off the audio path waits for it
+    pthread_mutex_t            idleMutex;
+    pthread_cond_t             idleCond;
+    _Atomic uint32_t           idleWaiters;
     tSplitRecord               ring[SPLIT_RING];
 } tSplit;
 
 static tSplit           gSplitBank[SOUND_ENGINE_MAX_ENGINES];
 #define gSplit        (gSplitBank[SE])
+
+// notes §230 - rendering faster than real time: a new graph's state is cleared in the render, not by the worker
+static _Atomic bool     gOfflineBank[SOUND_ENGINE_MAX_ENGINES];
+#define gOffline      (gOfflineBank[SE])
 
 static _Atomic uint32_t gSplitModeBank[SOUND_ENGINE_MAX_ENGINES];
 #define gSplitMode    (gSplitModeBank[SE])
@@ -16834,10 +16842,32 @@ static void * split_worker(void * arg) {
                 split_produce_one(sp, sp->params, &sp->ctx);
             }
         }
-        atomic_store_explicit(&sp->busy, false, memory_order_release);
+        // notes §230 - seq_cst, paired with split_wait_idle(): a waiter either sees busy clear or is counted here
+        atomic_store(&sp->busy, false);
+
+        if (atomic_load(&sp->idleWaiters) > 0u) {
+            pthread_mutex_lock(&sp->idleMutex);
+            pthread_cond_broadcast(&sp->idleCond);
+            pthread_mutex_unlock(&sp->idleMutex);
+        }
     }
 
     return NULL;
+}
+
+// notes §230 - blocks until the worker has finished the job it was given. Never from the audio thread.
+static void split_wait_idle(tSplit * sp) {
+    if (sp->started == false) {
+        return;
+    }
+    pthread_mutex_lock(&sp->idleMutex);
+    atomic_fetch_add(&sp->idleWaiters, 1u);
+
+    while (atomic_load(&sp->busy) == true) {
+        pthread_cond_wait(&sp->idleCond, &sp->idleMutex);
+    }
+    atomic_fetch_sub(&sp->idleWaiters, 1u);
+    pthread_mutex_unlock(&sp->idleMutex);
 }
 
 #define ECONOMY_RESET_KEY    (UINT64_MAX)      // what an Economy reset is asked under in place of a topology
@@ -16852,6 +16882,14 @@ static bool reset_node_state_off_callback(uint64_t topology) {
 
     if (sp->started == false) {
         reset_node_state();
+        return true;
+    }
+
+    // notes §230 - offline nothing is late: the reset is done here, once a job asked for earlier has finished
+    if (atomic_load(&gOffline) == true) {
+        split_wait_idle(sp);
+        reset_node_state();
+        sp->resetTopology = 0u;
         return true;
     }
 
@@ -16892,6 +16930,9 @@ static void split_worker_ensure(void) {
         }
     }
     sp->go = split_sem_create();
+    pthread_mutex_init(&sp->idleMutex, NULL);
+    pthread_cond_init(&sp->idleCond, NULL);
+    atomic_store(&sp->idleWaiters, 0u);
 
     if (pthread_create(&thread, NULL, split_worker, sp) == 0) {
         (void)pthread_detach(thread);
@@ -16908,6 +16949,17 @@ static void set_split_mode_one(uint32_t mode) {
 // notes §202 - per engine, so each plug-in instance keeps its own; every slot of the current document
 void sound_engine_set_split_mode(uint32_t mode) {
     FOR_EACH_SLOT_ENGINE(set_split_mode_one(mode));
+}
+
+static void set_offline_one(bool on) {
+    SE_LOCAL;
+
+    atomic_store(&gOffline, on);
+}
+
+// notes §230 - per engine; every slot of the current document. Set it between renders.
+void sound_engine_set_offline(bool on) {
+    FOR_EACH_SLOT_ENGINE(set_offline_one(on));
 }
 
 bool sound_engine_split_threaded(void) {
@@ -17702,11 +17754,22 @@ bool sound_engine_attach(void) {
 #endif
 }
 
+#ifdef SYNTHLIB_PLUGIN_BUILD
+// notes §230 - a job already handed to the slot's worker names this document: let it finish before the
+// document goes
+static void split_wait_idle_one(void) {
+    SE_LOCAL;
+
+    split_wait_idle(&gSplit);
+}
+#endif
+
 void sound_engine_detach(void) {
 #ifdef SYNTHLIB_PLUGIN_BUILD
     uint32_t index = gDoc->engineIndex;
 
     FOR_EACH_SLOT_ENGINE(set_active_one(false));
+    FOR_EACH_SLOT_ENGINE(split_wait_idle_one());
 
     if (index < (SOUND_ENGINE_MAX_ENGINES / MAX_SLOTS)) {
         atomic_store(&gEngineClaimed[index], false);
