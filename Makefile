@@ -43,9 +43,12 @@ all: $(STATIC) $(SHARED)
 
 static: $(STATIC)
 
-$(BUILD)/obj/%.o: %.c
+# -MMD notes the headers each object reads, so a changed header rebuilds every object that uses it
+$(BUILD)/obj/%.o: %.c Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c -o $@ $<
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+-include $(OBJ:.o=.d)
 
 $(BUILD)/obj/engine/soundEngine.o: additions/soundEngineAdditions.c additions/soundEngineAdditions.h
 

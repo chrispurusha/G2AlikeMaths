@@ -1034,15 +1034,17 @@ static void play(g2am_engine * e, const tBlockEvent * ev) {
                 note_stack_all_off();
             } else if (d1 == 1u) {
                 morph(e, MORPH_WHEEL, d2);
-            } else if (d1 == 4u) {
+            } else if (d1 == 11u) {
                 morph(e, MORPH_CTRL_PEDAL, d2);
             } else if (d1 == 64u) {
                 morph(e, MORPH_SUSTAIN, d2);
+            } else if ((d1 == 96u) || (d1 == 97u)) {   // the global wheels, read at a rebuild
+                atomic_store(&e->morphDirty, true);
             }
             break;
         case 0xE0:
-            if (listened == true) {
-                sound_engine_pitch_bend((double)((int32_t)(((uint32_t)d2 << 7) | d1) - 8192) / 8192.0);
+            if ((listened == true) && sound_engine_pitch_bend((double)((int32_t)(((uint32_t)d2 << 7) | d1) - 8192) / 8192.0)) {
+                atomic_store(&e->morphDirty, true);
             }
             break;
         case 0xA0:

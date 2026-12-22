@@ -37,6 +37,7 @@ extern "C" {
 typedef struct {
     const tCable * cables;
     bool           complete;   // every active cable's ends fit the tables
+    uint32_t       end;        // one past the last active cable
     int16_t        feed[MAX_NUM_MODULES][MAX_NUM_CONNECTORS];
     bool           touched[MAX_NUM_MODULES][MAX_NUM_CONNECTORS];
 } tCableIndex;
@@ -78,6 +79,7 @@ static const tCableIndex * cable_index_for(const tCable * cables) {
 
     index->cables   = cables;
     index->complete = true;
+    index->end      = 0;
     memset(index->feed, 0xFF, sizeof(index->feed));   // -1: nothing feeds it
     memset(index->touched, 0, sizeof(index->touched));
 
@@ -85,6 +87,7 @@ static const tCableIndex * cable_index_for(const tCable * cables) {
         if (!cables[c].active) {
             continue;
         }
+        index->end                                 = c + 1;
         tCableNode to   = {cables[c].key.moduleToIndex, cables[c].key.connectorToIoCount, false};
         tCableNode from = {
             cables[c].key.moduleFromIndex, cables[c].key.connectorFromIoCount,
@@ -222,16 +225,19 @@ tCable * cable_chain_feeding_cable(uint32_t slot, uint32_t location, tCableNode 
 
 // notes §3
 static bool find_source_undirected(uint32_t slot, uint32_t location, tCableNode start, tCableNode * found) {
-    tCableNode queue[MAX_NUM_CABLES + 1];
-    bool       walked[MAX_NUM_CABLES] = {false};
-    uint32_t   head                   = 0;
-    uint32_t   tail                   = 0;
+    tCableNode          queue[MAX_NUM_CABLES + 1];
+    bool                walked[MAX_NUM_CABLES] = {false};
+    uint32_t            head                   = 0;
+    uint32_t            tail                   = 0;
 
-    tCable *   cables                 = get_cable_slot(slot, location, 0);   // notes §4
+    tCable *            cables                 = get_cable_slot(slot, location, 0); // notes §4
 
     if (cables == NULL) {
         return false;
     }
+    const tCableIndex * index                  = cable_index_for(cables);
+    uint32_t            end                    = (index != NULL) ? index->end : MAX_NUM_CABLES; // notes §5
+
     queue[tail++] = start;
 
     while (head < tail) {
@@ -242,7 +248,7 @@ static bool find_source_undirected(uint32_t slot, uint32_t location, tCableNode 
             return true;
         }
 
-        for (uint32_t i = 0; i < MAX_NUM_CABLES; i++) {
+        for (uint32_t i = 0; i < end; i++) {
             tCable *   cable = &cables[i];
 
             if (!cable->active || walked[i]) {

@@ -39,6 +39,8 @@ typedef struct {
     _Atomic float    period;                      // notes §2: samples per cycle of the lowest note, 0 for none yet
     _Atomic float    rate;                        // the samples' rate
     _Atomic uint32_t readAt;                      // notes §5: `written` when the panel last read; long ago = nobody watching
+    float            scopeLevel;                  // the panel's own: the level the oscilloscope is scaled to (meterView notes §3)
+    double           scopeLevelAt;                // when it was last set, in seconds
 } tSynthLibTap;
 
 void synthlib_tap_init(tSynthLibTap * tap, double rate);
@@ -46,6 +48,7 @@ void synthlib_tap_write(tSynthLibTap * tap, const float * left, const float * ri
 void synthlib_tap_write_interleaved(tSynthLibTap * tap, const float * frames, uint32_t count, uint32_t channels, uint32_t left, uint32_t right); // notes §4
 void synthlib_tap_note(tSynthLibTap * tap, double hz);                                                                                           // notes §2
 void synthlib_tap_take_peaks(tSynthLibTap * tap, float * left, float * right);
+bool synthlib_tap_sounding(const tSynthLibTap * tap);                                                                                            // notes §5: sound since the peaks were last taken
 uint32_t synthlib_tap_read(const tSynthLibTap * tap, float * out, uint32_t count);                                                               // the newest `count`, oldest first
 
 // notes §3: lowest held note, for synthlib_tap_note() - a plug-in passes every note on and off

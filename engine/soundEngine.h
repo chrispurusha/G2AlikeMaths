@@ -32,8 +32,8 @@ extern "C" {
 // one, and a performance will one day take four. Unused banks are zero-fill and cost no memory.
 // One engine per slot, four per G2 (sound-engine-notes §204): the application has one G2, a plug-in up to 32.
 // A build may set it (a multiple of four): zero-fill still counts against Windows' commit charge, ~5 MB per engine
-#if defined(SOUND_ENGINE_MAX_ENGINES)
-#elif defined(SYNTHLIB_PLUGIN_BUILD)
+#if defined (SOUND_ENGINE_MAX_ENGINES)
+#elif defined (SYNTHLIB_PLUGIN_BUILD)
 #define SOUND_ENGINE_MAX_ENGINES    (128)
 #else
 #define SOUND_ENGINE_MAX_ENGINES    (4)
@@ -87,6 +87,10 @@ bool sound_engine_module_meter(uint32_t location, uint32_t moduleIndex, uint32_t
 // back to the value the instrument sent.
 bool sound_engine_module_led(uint32_t location, uint32_t moduleIndex, uint32_t ledIndex, uint32_t * value);
 
+// The level at one of a module's outputs, on the G2's meter scale (0-12, 0x40 a clip in the last second).
+// False when the engine is off or does not play the module. Metered only while it is being asked for.
+bool sound_engine_output_meter(uint32_t location, uint32_t moduleIndex, uint32_t output, uint32_t * value);
+
 void sound_engine_render_chorus(double deviceRate, uint32_t detuneValue, uint32_t amountValue, const float * in, float * out, uint32_t frames);
 
 // Drone mode: on by default, and never changed by the application. Off, sound outliving its envelopes is
@@ -108,7 +112,14 @@ bool sound_engine_set_morph(uint32_t group, double amount);
 
 // Pitch bend, -1..+1 across the wheel's travel. How many semitones that is comes from the patch's
 // own Bend setting, so the engine bends by the same amount the G2 would. Called from the MIDI thread.
-void sound_engine_pitch_bend(double bend);
+// True when the patch morphs from the stick (§26.5), so its snapshot wants rebuilding.
+bool sound_engine_pitch_bend(double bend);
+void sound_engine_global_wheel(uint32_t wheel, double amount);   // the G2X's: 0 or 1, 0..1
+
+// Where the selected slot's controllers stand, however they were moved
+double sound_engine_morph_position(uint32_t group);
+double sound_engine_pitch_bend_position(void);
+double sound_engine_global_wheel_position(uint32_t wheel);
 void sound_engine_midi_cc(uint32_t channel, uint32_t controller, uint32_t value, bool listened);           // §70.13
 void sound_engine_midi_note(uint32_t channel, uint32_t note, uint32_t velocity, bool on, bool listened);   // §70.13
 

@@ -669,7 +669,7 @@ static double lfo_shape_dial(double v) {
 #define FREQSHIFT_PARAM_ACTIVE     (3)
 #define MAX_FREQSHIFT_LINES        (2)  // §57 - per patch; more run bypassed
 #define FREQSHIFT_STATES           (20)
-#define MAX_SEQ_LINES              (8)  // §58 - step sequencers per patch; more stay silent
+#define MAX_SEQ_LINES              (16) // §58 - step sequencers per patch; more stay silent
 #define SEQ_STEPS                  (16)
 #define SEQ_PARAM_CYCLE            (32) // §58 - after the two rows of 16
 #define SEQ_PARAM_LENGTH           (33)
@@ -797,15 +797,16 @@ static double type_ii_attenuator(double dial) {
 
 // Aftertouch's morph group. The G2 hard-wires the eight — morphStrMap lists them Wheel, Vel, Keyb,
 // Aft.Tch, ... — so aftertouch is group 3. midiInput.c has the same constant for the same reason.
-#define MORPH_GROUP_WHEEL         (0)
-#define MORPH_GROUP_VELOCITY      (1)    // §26.2 - per voice, not from gMorphMilli
-#define MORPH_GROUP_KEYBOARD      (2)    // §26.2 - per voice, from its note
-#define MORPH_GROUP_AFTERTOUCH    (3)
-#define MORPH_GROUP_SUSTAIN       (4)    // §26.3 - the sustain pedal, which also holds the notes
-#define MORPH_GROUP_GWHEEL2       (7)    // §26.4 - the G2X's Global Wheel 2
-#define MORPH_MODE_PARAM          (8)    // §26.4 - the Morph settings module's group modes, parameters 8-15
-#define MORPH_MODE_KNOB           (0)
-#define MORPH_MODE_GWHEEL1        (2)    // group 5's third choice
+#define MORPH_GROUP_WHEEL          (0)
+#define MORPH_GROUP_VELOCITY       (1)   // §26.2 - per voice, not from gMorphMilli
+#define MORPH_GROUP_KEYBOARD       (2)   // §26.2 - per voice, from its note
+#define MORPH_GROUP_AFTERTOUCH     (3)
+#define MORPH_GROUP_SUSTAIN        (4)   // §26.3 - the sustain pedal, which also holds the notes
+#define MORPH_GROUP_PITCH_STICK    (6)   // §26.5
+#define MORPH_GROUP_GWHEEL2        (7)   // §26.4 - the G2X's Global Wheel 2
+#define MORPH_MODE_PARAM           (8)   // §26.4 - the Morph settings module's group modes, parameters 8-15
+#define MORPH_MODE_KNOB            (0)
+#define MORPH_MODE_GWHEEL1         (2)   // group 5's third choice
 
 // patchModuleVibrato's Mod setting, in the order the patch-settings dropdown offers them.
 typedef enum {
@@ -825,17 +826,19 @@ typedef enum {
 } tOscWave;
 
 // §6.3
-#define OSC_INSTRUMENT_RATE       (96000.0)
-#define OSC_SYNC_PHASE            (0.55)   // §6.6 - the sync stage's reset word, -0.9, in the engine's phase
-#define OSC_PM_SYNC_PHASE         (0.05)   // §53 - the same word in OscPM's phase over 0..1
-#define OSC_SYNC_PREV_HIGH        (4u)     // gLogicPrev bit: the Sync input was above zero
-#define OSCPM_SYNC_SLOT           (1)      // §53 - OscPM's inputs: PitchVar, Sync, Phase M, Pitch
-#define OSC_EDGE_SAMPLES          (2.0)
-#define OSC_CORNER_LIMIT_MULTI    (2.0)    // OscA, OscB
-#define OSC_CORNER_LIMIT_PARTS    (1.0)    // OscC, OscD
+#define OSC_INSTRUMENT_RATE    (96000.0)
+#define OSC_SYNC_PHASE         (0.55)      // §6.6 - the sync stage's reset word, -0.9, in the engine's phase
+#define OSC_PM_SYNC_PHASE      (0.05)      // §53 - the same word in OscPM's phase over 0..1
+#define OSC_SYNC_PREV_HIGH     (4u)        // gLogicPrev bit: the Sync input was above zero
+#define OSCPM_SYNC_SLOT        (1)         // §53 - OscPM's inputs: PitchVar, Sync, Phase M, Pitch
+#define OSC_EDGE_SAMPLES       (2.0)
+#define OSC_EDGE_QUOTIENT      (16.0)      // §6.3c - the edge slope's coarse divider
+#define OSC_EDGE_CARRY         (64.0)      // §6.3c - what the divider gains once a step is half a word
+#define OSC_CORNER_QUOTIENT    (8.0)       // §6.3c - the triangle's, on OscC, OscD and OscPM
+#define PITCH_INPUT_STEP       (128.0)     // §6.4 - the Pitch inputs work in steps of 1/128 semitone
 
 // notes §16
-#define OSCB_TUNE_UNITY           (64.0)
+#define OSCB_TUNE_UNITY        (64.0)
 // §6.8 - linear FM: Lin adds 2 x amount x input words a sample (a unit is 1/4 of a word, a word is
 // 48 kHz of increment); Trk 64 x amount x input x the key increment, and the Pitch stage makes the
 // oscillator's increment 32 x Coarse x Fine words of it, 0x1c20d/2^23 and 1/2 at unity
@@ -865,7 +868,7 @@ typedef enum {
 // notes §18
 #define MAX_ENGINE_NODES            (128)
 #define VOICE_SUM_MAX               (64) // notes §221
-#define MAX_DX_OPERATORS            (24) // §14 - six per DXRouter, so four routers
+#define MAX_DX_OPERATORS            (48) // §14 - six per DXRouter or Operator on its own, so eight of them
 
 // §14 - Operator and DXRouter, in 24-bit words.
 #define DX_LEVEL_TOP                (0x7fffff)         // §14.2 - the log level's top; kDxAmpWords is read at level >> 16
@@ -889,13 +892,20 @@ typedef enum {
 #define DX_VEL_INDEX_SHIFT          (14)         // §14.4 - Vel's word to its kDxVelocityWords index
 #define DX_DETUNE_CENTS_PER_STEP    (1.0)
 #define DX_E4_HZ                    (329.6276)
-// §14.6 - the Operator jacks the DX node reads from cables, by their place among its inputs
+// §14.6 - the Operator jacks the DX node reads from cables, by their place among its inputs. In a router it
+// reads the first three; an Operator on its own (§14.7) reads them all, each on the leg of its place here
 enum {
     eDxJackAMod = 0,
     eDxJackPitch,
+    eDxJackFreq,
+    DX_ROUTER_JACKS,
+    eDxJackFm   = DX_ROUTER_JACKS,
+    eDxJackGate,
+    eDxJackNote,
+    eDxJackVel,
     DX_JACKS
 };
-static const uint32_t kDxJackInput[DX_JACKS] = {4u, 6u};
+static const uint32_t kDxJackInput[DX_JACKS] = {4u, 6u, 0u, 1u, 2u, 3u, 5u};
 #define DX_FM_CYCLES_PER_UNIT    ((0x345487 / 8388608.0) * 64.0 / 2.0 / DSP_FULL_SCALE)      // §14.3
 
 // notes §19
@@ -1077,7 +1087,7 @@ typedef struct {
 
     tOscWave            wave;                   // oscillator
     bool                oscKbt;
-    double              oscCornerLimit;         // §6.3
+    double              oscCornerQuotient;      // §6.3c
     double              basePitch;
     double              shape;
     double              shapeModAmount; // §6.7 - the Shape M dial as a word fraction
@@ -1235,6 +1245,8 @@ typedef struct {
 
     uint32_t        dxBase;         // §14 - where this router's six Operators sit in dxOp[]
     uint32_t        dxAlgorithm;    // 0..31
+    bool            dxSolo;         // §14.7 - one Operator on its own, no router
+    bool            dxKeyGate;      // §14.7 - its KB Env
     double          dxFeedback;     // FM units fed back, from the Feedback selector
 
     // Evaluated ONCE per sample, after the voices are summed, rather than once per voice. True for
@@ -1250,7 +1262,7 @@ static void random_a_build(tEngineNode * node, tModule * module, uint32_t variat
 static void fltvoice_build(tEngineNode * node, tModule * module, uint32_t variation);
 
 // notes §22
-#define MAX_ENGINE_TAPS    (4)
+#define MAX_ENGINE_TAPS    (16)
 
 // §14 - one Operator patched into a DXRouter, as the router's node plays it: dials in 24-bit words.
 typedef struct {
@@ -1304,7 +1316,7 @@ typedef struct {
 // notes §211 - the exact phase step a tick of a Master ClkGen on Sync every 2^sync beats, in words x 2^32:
 // a period of 2^24 words is 2^sync beats, a beat 60 / BPM s, a tick 1/24000 s
 static uint64_t clkgen_master_step(double bpm, uint32_t sync) {
-    return (uint64_t)llround((bpm * 72057594037927936.0) / (1440000.0 * (double)(1u << sync)));
+    return (uint64_t)llround((bpm * 72057594037927936.0) / (1440000.0 * (double)(1u << ((sync < 31u) ? sync : 31u))));
 }
 
 // notes §211 - the master clock's position, one per document: the summed phase step of a Master ClkGen
@@ -1340,23 +1352,25 @@ typedef struct {
     double        arpBpm;
     double        vibratoCents;
     double        vibratoHz;
-    tGlideMode    glideMode;                // patch-wide, not per node
+    tGlideMode    glideMode;                   // patch-wide, not per node
     double        glideSeconds;
-    double        octaveSemis;              // §63a - the patch's Octave Shift, in semitones
-    double        bendSemitones;            // 0 when the patch has bend switched off
-    uint64_t      topology;                 // changes shape => the audio thread resets its per-node state
-    int32_t       storedNote;               // notes §209: the patch's own current note, -1 if it has none
-    uint32_t      storedNoteSeq;            // ... and which delivery of it this is
-    uint32_t      voiceCount;               // how many voices this patch may sound at once, 1 for Mono/Legato
-    uint64_t      build;                    // which build this is - the velocity table names the one it belongs to
+    double        octaveSemis;                 // §63a - the patch's Octave Shift, in semitones
+    double        bendSemitones;               // 0 when the patch has bend switched off
+    uint64_t      topology;                    // changes shape => the audio thread resets its per-node state
+    int32_t       storedNote;                  // notes §209: the patch's own current note, -1 if it has none
+    uint32_t      storedNoteSeq;               // ... and which delivery of it this is
+    uint8_t       storedVoiceNote[MAX_VOICES]; // §14.2a - the key and velocity each voice arrives with
+    uint8_t       storedVoiceVelocity[MAX_VOICES];
+    uint32_t      voiceCount;                  // how many voices this patch may sound at once, 1 for Mono/Legato
+    uint64_t      build;                       // which build this is - the velocity table names the one it belongs to
     tEngineNode   node[MAX_ENGINE_NODES];
-    tDxOperator   dxOp[MAX_DX_OPERATORS];   // §14 - each DXRouter node's six, from its dxBase
+    tDxOperator   dxOp[MAX_DX_OPERATORS];      // §14 - each DXRouter node's six, from its dxBase
     uint32_t      dxOpCount;
-    double        slotGain;                 // §63 - the patch's own Volume and its on switch
-    bool          restLive;                 // notes §206 - something can reach an Out with no key held
-    uint32_t      backCount;                // notes §192 - loop-closing legs, each a slot in gBackValue
-    tSeqConfig    seq[MAX_SEQ_LINES];       // §58 - each sequencer's step table and the words its switches set
-    tClkGenConfig clkGen[MAX_CLKGEN_LINES]; // §59
+    double        slotGain;                    // §63 - the patch's own Volume and its on switch
+    bool          restLive;                    // notes §206 - something can reach an Out with no key held
+    uint32_t      backCount;                   // notes §192 - loop-closing legs, each a slot in gBackValue
+    tSeqConfig    seq[MAX_SEQ_LINES];          // §58 - each sequencer's step table and the words its switches set
+    tClkGenConfig clkGen[MAX_CLKGEN_LINES];    // §59
     int32_t       backSrc[MAX_BACK_EDGES];
     uint32_t      backLeg[MAX_BACK_EDGES];
 } tSoundEngineParams;
@@ -1442,14 +1456,14 @@ typedef struct {
 #define MAX_PAIR_NODES    (1u)     // one such node per patch; a second keeps the per-axis behaviour
 
 typedef struct {
-    uint8_t  word[PAIR_MAX_WORDS];   // which words of the node these are
+    uint8_t  word[PAIR_MAX_WORDS];                                      // which words of the node these are
     uint32_t wordCount;
-    uint64_t value[VEL_MORPH_LEVELS][KEY_MORPH_LEVELS][PAIR_MAX_WORDS];
+    uint64_t value[PAIR_MAX_WORDS][VEL_MORPH_LEVELS][KEY_MORPH_LEVELS]; // by word first: notes §234
     // And the same for a DXRouter's six Operators, whose parameters are not in the node at all - which
     // is where this first showed up, an Operator's Level being the one dial morphed on both axes.
     uint8_t  dxWord[PAIR_MAX_WORDS];
     uint32_t dxWordCount;
-    uint64_t dxValue[VEL_MORPH_LEVELS][KEY_MORPH_LEVELS][PAIR_MAX_WORDS];
+    uint64_t dxValue[PAIR_MAX_WORDS][VEL_MORPH_LEVELS][KEY_MORPH_LEVELS];
 } tPairTable;
 
 typedef struct {
@@ -1519,6 +1533,7 @@ static tSoundEngineParams   gAxisProbeBank[SOUND_ENGINE_MAX_ENGINES][eAxisCount]
 #define gAxisProbe        (gAxisProbeBank[SE])
 // The Vel and Keyb morph amounts a build uses. Per thread: two instances build at once on different threads.
 static _Thread_local double sBuildAxis[eAxisCount];
+static _Thread_local bool   sAxisRead[eAxisCount];   // notes §234 - set when a build asks for that axis's amount
 
 // §26.3
 static _Atomic bool         gSustainPedalBank[SOUND_ENGINE_MAX_ENGINES];
@@ -1593,26 +1608,44 @@ static _Atomic uint32_t     gModuleLedBank[SOUND_ENGINE_MAX_ENGINES][locationMax
 
 // §1.1 - the level meters: a peak latch each sample, read and cleared once a poll into a follower that
 // falls by 1/16 a poll. Per NODE, not per voice: one meter per face, fed from one voice (notes §191).
-#define METER_POLL_SECONDS    (0.040)                                    // §1.1 - the poll, and how often a value is published
-#define METER_HOLD_SECONDS    (1.0)                                      // §1.1 - how long the clip and top-of-scale marks stay up
-#define METER_FLOOR           (0.0078125)                                // 2^-7, below which the meter law reads 0 (§1.1)
-#define METER_FULL            (DSP_FULL_SCALE * (8388607.0 / 8388608.0)) // the word's saturation
-#define METER_HELD_CLIP       (1u)                                       // §1.1 - the hold flags
-#define METER_HELD_TOP        (2u)
+#define METER_POLL_SECONDS        (0.040)                                    // §1.1 - the poll, and how often a value is published
+#define METER_HOLD_SECONDS        (1.0)                                      // §1.1 - how long the clip and top-of-scale marks stay up
+#define METER_FLOOR               (0.0078125)                                // 2^-7, below which the meter law reads 0 (§1.1)
+#define METER_FULL                (DSP_FULL_SCALE * (8388607.0 / 8388608.0)) // the word's saturation
+#define METER_HELD_CLIP           (1u)                                       // §1.1 - the hold flags
+#define METER_HELD_TOP            (2u)
 static double               gMeterEnvBank[SOUND_ENGINE_MAX_ENGINES][MAX_ENGINE_NODES][2];
-#define gMeterEnv             (gMeterEnvBank[SE])
+#define gMeterEnv                 (gMeterEnvBank[SE])
 static double               gMeterLatchBank[SOUND_ENGINE_MAX_ENGINES][MAX_ENGINE_NODES][2];
-#define gMeterLatch           (gMeterLatchBank[SE])
+#define gMeterLatch               (gMeterLatchBank[SE])
 static uint32_t             gMeterPollLeftBank[SOUND_ENGINE_MAX_ENGINES][MAX_ENGINE_NODES];
-#define gMeterPollLeft        (gMeterPollLeftBank[SE])
+#define gMeterPollLeft            (gMeterPollLeftBank[SE])
 static uint32_t             gMeterHeldBank[SOUND_ENGINE_MAX_ENGINES][MAX_ENGINE_NODES][2];      // METER_HELD_*
-#define gMeterHeld            (gMeterHeldBank[SE])
+#define gMeterHeld                (gMeterHeldBank[SE])
 static uint32_t             gMeterClipPollsBank[SOUND_ENGINE_MAX_ENGINES][MAX_ENGINE_NODES][2]; // polls left
-#define gMeterClipPolls       (gMeterClipPollsBank[SE])
+#define gMeterClipPolls           (gMeterClipPollsBank[SE])
 static uint32_t             gMeterTopPollsBank[SOUND_ENGINE_MAX_ENGINES][MAX_ENGINE_NODES][2];
-#define gMeterTopPolls        (gMeterTopPollsBank[SE])
+#define gMeterTopPolls            (gMeterTopPollsBank[SE])
+// notes §237 - every module output's level, for the rings the editor draws round the sockets: metered
+// only while something is asking, one poll counter each for the voices and for what follows the mix
+#define SIGNAL_METER_ASK_POLLS    (50u)   // two seconds without a reader and it stops
+typedef struct {
+    double   env;
+    double   latch;
+    uint32_t held;                        // METER_HELD_*
+    uint32_t clipPolls;
+    uint32_t topPolls;
+} tSignalMeter;
+static tSignalMeter         gSignalMeterBank[SOUND_ENGINE_MAX_ENGINES][MAX_ENGINE_NODES][NODE_OUTPUTS];
+#define gSignalMeter       (gSignalMeterBank[SE])
+static uint32_t             gSignalPollLeftBank[SOUND_ENGINE_MAX_ENGINES][2];
+#define gSignalPollLeft    (gSignalPollLeftBank[SE])
+static _Atomic uint32_t     gSignalAskedBank[SOUND_ENGINE_MAX_ENGINES];
+#define gSignalAsked       (gSignalAskedBank[SE])
+static _Atomic uint16_t     gOutputMeterBank[SOUND_ENGINE_MAX_ENGINES][locationMax][MAX_NUM_MODULES][NODE_OUTPUTS];
+#define gOutputMeter       (gOutputMeterBank[SE])
 static uint32_t             gMeterVoiceBank[SOUND_ENGINE_MAX_ENGINES];      // the voice the face shows - notes §191
-#define gMeterVoice           (gMeterVoiceBank[SE])
+#define gMeterVoice        (gMeterVoiceBank[SE])
 
 static _Atomic int32_t      gOutputGainMilliBank[SOUND_ENGINE_MAX_ENGINES] = {[(0) ... SOUND_ENGINE_MAX_ENGINES - 1] = 1000};
 static double               gSlotGainNowBank[SOUND_ENGINE_MAX_ENGINES]     = {[(0) ... SOUND_ENGINE_MAX_ENGINES - 1] = -1.0}; // §63
@@ -1621,6 +1654,8 @@ static double               gSlotGainNowBank[SOUND_ENGINE_MAX_ENGINES]     = {[(
 
 static _Atomic int32_t      gBendMilliBank[SOUND_ENGINE_MAX_ENGINES];
 #define gBendMilli          (gBendMilliBank[SE])
+static _Atomic bool         gStickMorphReadBank[SOUND_ENGINE_MAX_ENGINES];   // §26.5 - the patch morphs from the pitch stick
+#define gStickMorphRead     (gStickMorphReadBank[SE])
 
 // notes §20 - a released voice that is still sounding goes on until it is stolen, as on the instrument.
 static _Atomic bool         gDroneModeBank[SOUND_ENGINE_MAX_ENGINES]       = {[(0) ... SOUND_ENGINE_MAX_ENGINES - 1] = true};
@@ -1651,9 +1686,9 @@ typedef enum {
     eStatusPlaying,
 } tSoundEngineStatus;
 
-static tSoundEngineStatus   gStatusBank[SOUND_ENGINE_MAX_ENGINES] = {[(0) ... SOUND_ENGINE_MAX_ENGINES - 1] = eStatusOff};
+static _Atomic uint32_t     gStatusBank[SOUND_ENGINE_MAX_ENGINES] = {[(0) ... SOUND_ENGINE_MAX_ENGINES - 1] = eStatusOff};
 #define gStatus              (gStatusBank[SE])
-static uint32_t             gPlayingCountBank[SOUND_ENGINE_MAX_ENGINES];        // how many modules are in the rendered chain
+static _Atomic uint32_t     gPlayingCountBank[SOUND_ENGINE_MAX_ENGINES];  // how many modules are in the rendered chain
 #define gPlayingCount        (gPlayingCountBank[SE])
 
 // notes §29
@@ -1752,6 +1787,11 @@ typedef struct {
     double   fade;            // 1.0 normally; driven to 0 to retire a voice that will not stop on its own
     uint32_t trigger;         // counts note-ons that restart the envelopes - see voice_note_on()
     uint32_t restTrigger;     // §14.2a - the trigger of a note that found this voice idle
+    bool     played;          // §14.2a - it has had a note since the patch arrived: the last one, kept below
+    uint8_t  lastNote;
+    uint8_t  lastVelocity;
+    uint8_t  restNote;        // §14.2a - the key and velocity it was resting at when this note took it
+    uint8_t  restVelocity;
     uint8_t  velocity;        // the note-on velocity, 1-127 - the Keyboard module's Lin and Exp (§26)
     uint8_t  release;         // the release velocity, 0 until the key comes up - its Release
     uint8_t  row[eAxisCount]; // §26.2 - which row of each per-voice morph table this note plays
@@ -2056,22 +2096,20 @@ typedef struct {
     uint32_t pad;
 } tRandomAShared;
 static tRandomAShared         gRndMonoBank[SOUND_ENGINE_MAX_ENGINES][MAX_ENGINE_NODES];
-#define gRndMono     (gRndMonoBank[SE])
+#define gRndMono               (gRndMonoBank[SE])
 static double                 gLfoHeldBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
-#define gLfoHeld     (gLfoHeldBank[SE])
+#define gLfoHeld               (gLfoHeldBank[SE])
 static double                 gLfoSlopeBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
-#define gLfoSlope    (gLfoSlopeBank[SE])
+#define gLfoSlope              (gLfoSlopeBank[SE])
 static int32_t                gLfoSeedBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
-#define gLfoSeed     (gLfoSeedBank[SE])
+#define gLfoSeed               (gLfoSeedBank[SE])
 static int32_t                gLfoStepBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
-#define gLfoStep     (gLfoStepBank[SE])
+#define gLfoStep               (gLfoStepBank[SE])
 static double                 gLadderBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES][FILTER_STATE_SLOTS];
-#define gLadder      (gLadderBank[SE])
+#define gLadder                (gLadderBank[SE])
 
-// Delay memory. Held as float rather than double purely for size — half a second per line at any
-// sensible rate, four lines, is enough for the delays a patch normally has and keeps this under a
-// megabyte. Nodes beyond that many run dry rather than sharing a line and smearing into each other.
-#define MAX_DELAY_LINES        (4)
+// Delay lines per patch; a node beyond them runs dry. Only those used are ever touched (notes §36).
+#define MAX_DELAY_LINES        (12)
 // notes §36
 #define DELAY_LINE_SAMPLES     (134400 * ENGINE_OVERSAMPLE)
 static float(*gDelayLineBank)[MAX_DELAY_LINES][DELAY_LINE_SAMPLES];   // notes §204a - on the heap
@@ -2090,6 +2128,8 @@ static double                 gCombFbBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][
 #define gCombFb                (gCombFbBank[SE])
 #define gDelayLine             (gDelayLineBank[SE])
 static uint32_t               gDelayWriteBank[SOUND_ENGINE_MAX_ENGINES][MAX_DELAY_LINES];
+static bool                   gDelayUsedBank[SOUND_ENGINE_MAX_ENGINES][MAX_DELAY_LINES];           // written since the last clear
+#define gDelayUsed             (gDelayUsedBank[SE])
 #define gDelayWrite            (gDelayWriteBank[SE])
 static double                 gDelayDampBank[SOUND_ENGINE_MAX_ENGINES][MAX_DELAY_LINES];
 #define gDelayDamp             (gDelayDampBank[SE])
@@ -2490,7 +2530,7 @@ static void midi_note_one(uint32_t channel, uint32_t note, uint32_t velocity, bo
     }
 }
 
-static void pitch_bend_one(double bend) {
+static bool pitch_bend_one(double bend) {
     SE_LOCAL;
 
     if (bend < -1.0) {
@@ -2498,7 +2538,9 @@ static void pitch_bend_one(double bend) {
     } else if (bend > 1.0) {
         bend = 1.0;
     }
-    atomic_store(&gBendMilli, (int32_t)(bend * 1000.0));
+    int32_t milli = (int32_t)(bend * 1000.0);
+
+    return (atomic_exchange(&gBendMilli, milli) != milli) && atomic_load(&gStickMorphRead);
 }
 
 static void set_output_level_db_one(double db) {
@@ -2668,10 +2710,12 @@ static double morph_amount(const tModule * module, uint32_t variation, uint32_t 
     }
 
     if (group == MORPH_GROUP_VELOCITY) {
+        sAxisRead[eAxisVelocity] = true;
         return sBuildAxis[eAxisVelocity];
     }
 
     if (group == MORPH_GROUP_KEYBOARD) {
+        sAxisRead[eAxisKey] = true;
         return sBuildAxis[eAxisKey];
     }
 
@@ -2681,6 +2725,11 @@ static double morph_amount(const tModule * module, uint32_t variation, uint32_t 
 
     if (group == MORPH_GROUP_GWHEEL2) {
         return (double)atomic_load(&gMidiCcValue[MIDI_ROW_THIS][MIDI_CC_GLOBAL_WHEEL_2]) / 127.0;
+    }
+
+    if (group == MORPH_GROUP_PITCH_STICK) {   // §26.5
+        atomic_store(&gStickMorphRead, true);
+        return fmax(-1.0, fmin(1.0, (double)(atomic_load(&gBendMilli) + (int32_t)atomic_load(&gMorphMilli[group])) / 1000.0));
     }
     return (double)atomic_load(&gMorphMilli[group]) / 1000.0;
 }
@@ -2692,6 +2741,14 @@ static double param_value(tModule * module, uint32_t variation, uint32_t index) 
     const tParam * param = &module->param[variation][index];
     double         value = (double)param->value;
     uint32_t       group = 0;
+    uint64_t       ranges;
+
+    _Static_assert(sizeof(ranges) == sizeof(param->morphRange), "one byte a morph group");
+    memcpy(&ranges, param->morphRange, sizeof(ranges));
+
+    if (ranges == 0u) {
+        return (value > 127.0) ? 127.0 : value;   // notes §236 - nearly every dial
+    }
 
     for (group = 0; group < NUM_MORPHS; group++) {
         uint32_t raw = param->morphRange[group];
@@ -2791,6 +2848,10 @@ static double gCtlPhaseVoiceBank[SOUND_ENGINE_MAX_ENGINES];
 static double gCtlPhaseFxBank[SOUND_ENGINE_MAX_ENGINES];
 #define gCtlPhaseFx       (gCtlPhaseFxBank[SE])
 
+// notes §222a - what this slot's own FX area put on the buses at the last graph sample
+static double gBusOwnFxBank[SOUND_ENGINE_MAX_ENGINES][BUS_CHANNELS];
+#define gBusOwnFx    (gBusOwnFxBank[SE])
+
 static void reset_node_state(void) {
     SE_LOCAL;
 
@@ -2800,6 +2861,7 @@ static void reset_node_state(void) {
     memset(gCtlHold, 0, sizeof(gCtlHold));   // notes §203
     gCtlPhaseVoice = 1.0;                    // the first sample is a tick
     gCtlPhaseFx    = 1.0;
+    memset(gBusOwnFx, 0, sizeof(gBusOwnFx)); // notes §222a
 
     if (gStartPhaseSeed == 0u) {
         gStartPhaseSeed = START_PHASE_FIRST_SEED;
@@ -2923,7 +2985,13 @@ static void reset_node_state(void) {
         chorus_reset(i);
     }
 
-    memset(gDelayLine, 0, sizeof(gDelayLine));
+    for (uint32_t l = 0; l < MAX_DELAY_LINES; l++) {
+        if (gDelayUsed[l] == true) {
+            memset(gDelayLine[l], 0, sizeof(gDelayLine[l]));
+            gDelayUsed[l] = false;
+        }
+    }
+
     memset(gDelayWrite, 0, sizeof(gDelayWrite));
     memset(gDelayDamp, 0, sizeof(gDelayDamp));
     memset(gDelayHp, 0, sizeof(gDelayHp));
@@ -2941,6 +3009,9 @@ static void reset_node_state(void) {
     memset(gMeterHeld, 0, sizeof(gMeterHeld));
     memset(gMeterClipPolls, 0, sizeof(gMeterClipPolls));
     memset(gMeterTopPolls, 0, sizeof(gMeterTopPolls));
+    memset(gSignalMeter, 0, sizeof(gSignalMeter));
+    memset(gSignalPollLeft, 0, sizeof(gSignalPollLeft));
+    memset((void *)gOutputMeter, 0, sizeof(gOutputMeter));
 }
 
 // notes §64
@@ -3148,12 +3219,47 @@ void sound_engine_midi_cc(uint32_t channel, uint32_t controller, uint32_t value,
     FOR_EACH_SLOT_ENGINE(midi_cc_one(channel, controller, value, (((keyboard | own) >> forEach) & 1u) != 0u));
 }
 
-void sound_engine_pitch_bend(double bend) {
+bool sound_engine_pitch_bend(double bend) {
     uint32_t keyboard = keyboard_slot_mask(-1);
+    bool     morphed  = false;
 
     FOR_EACH_SLOT_ENGINE(if (((keyboard >> forEach) & 1u) != 0u) {
-        pitch_bend_one(bend);
+        morphed = pitch_bend_one(bend) || morphed;
     });
+    return morphed;
+}
+
+static void global_wheel_one(uint32_t controller, uint8_t value) {
+    SE_LOCAL;
+
+    atomic_store(&gMidiCcValue[MIDI_ROW_THIS][controller], value);
+    atomic_fetch_add(&gMidiCcCount[MIDI_ROW_THIS][controller], 1u);
+}
+
+// The G2X's wheels follow no keyboard focus, so every slot hears them
+void sound_engine_global_wheel(uint32_t wheel, double amount) {
+    uint32_t controller = (wheel == 0u) ? MIDI_CC_GLOBAL_WHEEL_1 : MIDI_CC_GLOBAL_WHEEL_2;
+    uint8_t  value      = (uint8_t)lround(fmax(0.0, fmin(1.0, amount)) * 127.0);
+
+    FOR_EACH_SLOT_ENGINE(global_wheel_one(controller, value));
+}
+
+double sound_engine_morph_position(uint32_t group) {
+    SE_LOCAL;
+
+    return (group < NUM_MORPHS) ? ((double)atomic_load(&gMorphMilli[group]) / 1000.0) : 0.0;
+}
+
+double sound_engine_pitch_bend_position(void) {
+    SE_LOCAL;
+
+    return (double)atomic_load(&gBendMilli) / 1000.0;
+}
+
+double sound_engine_global_wheel_position(uint32_t wheel) {
+    SE_LOCAL;
+
+    return (double)atomic_load(&gMidiCcValue[MIDI_ROW_THIS][(wheel == 0u) ? MIDI_CC_GLOBAL_WHEEL_1 : MIDI_CC_GLOBAL_WHEEL_2]) / 127.0;
 }
 
 bool sound_engine_set_morph(uint32_t group, double amount) {
@@ -3479,6 +3585,7 @@ static void reset_voices(void) {
         gVoice[v].released    = 0;
         gVoice[v].fade        = 1.0;
         gVoice[v].stealWait   = 0u;
+        gVoice[v].played      = false;
         gVoice[v].queueOrder  = v;   // §15.1a - the queue starts in voice order, front to back
     }
 
@@ -3486,6 +3593,32 @@ static void reset_voices(void) {
     memset(gKeyVelocity, 0, sizeof(gKeyVelocity));   // §35
     memset(gKeyReleaseVelocity, 0, sizeof(gKeyReleaseVelocity));
     memset(gKeyHeld, 0, sizeof(gKeyHeld));
+}
+
+// `count` bits of a stored section, most significant first
+static uint32_t section_bits(const uint8_t * data, uint32_t * at, uint32_t count) {
+    uint32_t value = 0;
+
+    for (uint32_t i = 0; i < count; i++, (*at)++) {
+        value = (value << 1) | ((data[*at >> 3] >> (7u - (*at & 7u))) & 1u);
+    }
+
+    return value;
+}
+
+// §14.2a - each voice's own key and velocity from the patch's current-note section: E4 and 0 without one
+static void stored_voice_notes(tSoundEngineParams * params, uint32_t slot) {
+    uint32_t bits    = gNote2Size[slot] * 8u;
+    uint32_t at      = 21u;   // past the last key event's note, attack and release
+    uint32_t entries = ((at + 5u) <= bits) ? (section_bits(gNote2[slot], &at, 5) + 1u) : 0u;
+
+    for (uint32_t v = 0; v < MAX_VOICES; v++) {
+        bool stored = (v < entries) && ((at + 21u) <= bits);
+
+        params->storedVoiceNote[v]     = stored ? (uint8_t)section_bits(gNote2[slot], &at, 7) : (uint8_t)KEYBOARD_PITCH_ZERO;
+        params->storedVoiceVelocity[v] = stored ? (uint8_t)section_bits(gNote2[slot], &at, 7) : 0u;
+        at                            += stored ? 7u : 0u;   // its release velocity
+    }
 }
 
 // notes §68
@@ -3611,8 +3744,13 @@ static void voice_start_note(SE_ARG, uint32_t chosen, int32_t note, uint8_t velo
 
     // §14.2a - an idle voice is not rendered, so its Operators have not settled as the instrument's would
     if (voice->sounding == false) {
-        voice->restTrigger = voice->trigger;
+        voice->restTrigger  = voice->trigger;
+        voice->restNote     = voice->played ? voice->lastNote : params->storedVoiceNote[chosen];
+        voice->restVelocity = voice->played ? voice->lastVelocity : params->storedVoiceVelocity[chosen];
     }
+    voice->played             = true;
+    voice->lastNote           = (uint8_t)note;
+    voice->lastVelocity       = velocity;
 
     if (voice->glidePitch < 0.0) {
         voice->glidePitch = (double)note;   // first note this voice has had: start where it is played
@@ -4431,6 +4569,8 @@ static int env_reset_param(tModuleType type) {
     }
 }
 
+static bool operator_plays_alone(tModule * module);
+
 static bool module_kind(tModule * module, tNodeKind * kind) {
     switch (module->type) {
         case moduleTypeOscB:
@@ -4599,8 +4739,13 @@ static bool module_kind(tModule * module, tNodeKind * kind) {
         }
         case moduleTypeDXRouter:
         {
-            *kind = eNodeDx;        // §14 - with the Operators patched into it; an Operator alone is not played
+            *kind = eNodeDx;        // §14 - with the Operators patched into it
             return true;
+        }
+        case moduleTypeOperator:
+        {
+            *kind = eNodeDx;        // §14.7 - on its own; one a DXRouter modulates plays only inside that router
+            return operator_plays_alone(module);
         }
         case moduleTypeFxtoIn:
         {
@@ -5408,6 +5553,10 @@ static uint32_t input_connectors(tNodeKind kind, tModuleType moduleType, bool st
         }
         case eNodeDx:
         {
+            if (moduleType == moduleTypeOperator) {
+                *connectors = kDxJackInput;   // §14.7
+                return DX_JACKS;
+            }
             *connectors = none;   // §14 - its Operators are gathered by dx_build(), not recursed into
             return 0;
         }
@@ -5646,6 +5795,15 @@ static tModule * module_feeding(tModule * sink, uint32_t connectorIndex, uint32_
     return get_module_slot(sink->key.slot, sink->key.location, root.moduleIndex);
 }
 
+// §14.7 - true unless a DXRouter feeds its FM input
+static bool operator_plays_alone(tModule * module) {
+    int       jack   = connector_index_for_input(module->type, kDxJackInput[eDxJackFm], anyConnectorType);
+    uint32_t  unused = 0;
+    tModule * fm     = (jack >= 0) ? module_feeding(module, (uint32_t)jack, &unused) : NULL;
+
+    return (fm == NULL) || (fm->type != moduleTypeDXRouter);
+}
+
 // notes §75 - EVERY Voice-area output on the bus, since the G2 sums them; up to `max`
 static uint32_t voice_area_outputs_for_fx(uint32_t slot, uint32_t wantedBus, tModule ** found, uint32_t max) {
     uint32_t index = 0;
@@ -5823,6 +5981,7 @@ static void oscdual_build(tEngineNode * node, tModule * module, uint32_t variati
 #define OP_PARAM_RDEPTH             (21)
 #define OP_PARAM_LEVEL              (22)
 #define OP_PARAM_ACTIVE             (23)
+#define OP_PARAM_KBENV              (24)
 #define OP_PARAM_AMOD               (16)
 #define OP_SEVENTH_WORD             (0x124924)   // §14.4 - Vel as sevenths
 #define OP_RATESCALE_WORD           (0x84210)
@@ -5972,6 +6131,35 @@ static int32_t dx_feedback_word(uint32_t algorithm, double value) {
     return kDxFeedbackWords[group][(v < 0) ? 0 : ((v > 7) ? 7 : v)];
 }
 
+// §14 - one Operator's dials
+static void dx_fill_operator(tDxOperator * op, tModule * source, uint32_t variation) {
+    uint32_t coarse = (uint32_t)param_value(source, variation, OP_PARAM_COARSE);
+    uint32_t fine   = (uint32_t)param_value(source, variation, OPERATOR_FINE_PARAM);
+
+    op->present    = true;
+    op->active     = (param_value(source, variation, OP_PARAM_ACTIVE) != 0.0);
+    op->kbt        = (param_value(source, variation, OP_PARAM_KBT) != 0.0);
+    op->sync       = (param_value(source, variation, OP_PARAM_SYNC) != 0.0);
+    op->fixed      = (source->param[variation][OPERATOR_RATIO_FIXED_PARAM].value != 0);
+    op->ratio      = operator_ratio(coarse, fine);
+    op->fixedHz    = operator_fixed_hz(coarse, fine);
+    op->detune     = exp2(((param_value(source, variation, OP_PARAM_DETUNE) - 7.0) * DX_DETUNE_CENTS_PER_STEP) / 1200.0);
+    op->outLevel   = dx_word24(dx_level_entry(param_value(source, variation, OP_PARAM_LEVEL)) - DX_LEVEL_TOP);
+    op->keyVel     = (int32_t)lround(param_value(source, variation, OP_PARAM_KEYVEL)) * OP_SEVENTH_WORD;
+    op->rateScale  = (int32_t)lround(param_value(source, variation, OP_PARAM_RATESCALE)) * OP_RATESCALE_WORD;
+    op->breakPoint = ((int32_t)lround(param_value(source, variation, OP_PARAM_BRPT)) - OP_BREAKPOINT_E4) * OP_NOTE_WORD;
+    op->lCurve     = (uint8_t)source->param[variation][OP_PARAM_LCURVE].value;
+    op->rCurve     = (uint8_t)source->param[variation][OP_PARAM_RCURVE].value;
+    op->lDepth     = (int32_t)lround(param_value(source, variation, OP_PARAM_LDEPTH)) * OP_DEPTH_WORD;
+    op->rDepth     = (int32_t)lround(param_value(source, variation, OP_PARAM_RDEPTH)) * OP_DEPTH_WORD;
+    op->aMod       = param_value(source, variation, OP_PARAM_AMOD) / 7.0;
+
+    for (uint32_t s = 0; s < 4; s++) {
+        op->rate[s]  = dx_rate(param_value(source, variation, OP_PARAM_R1 + (2 * s)));
+        op->level[s] = dx_level_word(param_value(source, variation, OP_PARAM_R1 + (2 * s) + 1));
+    }
+}
+
 // §14.1 - the router and the Operators on its six inputs, gathered into one node: their FM runs
 // through the router in both directions, which a chain of separate nodes cannot evaluate.
 static void dx_build(tSoundEngineParams * params, tEngineNode * node, tModule * router, uint32_t variation,
@@ -5998,36 +6186,36 @@ static void dx_build(tSoundEngineParams * params, tEngineNode * node, tModule * 
         if ((source == NULL) || (source->type != moduleTypeOperator)) {
             continue;
         }
-        uint32_t      coarse       = (uint32_t)param_value(source, variation, OP_PARAM_COARSE);
-        uint32_t      fine         = (uint32_t)param_value(source, variation, OPERATOR_FINE_PARAM);
-
-        op->present    = true;
-        op->active     = (param_value(source, variation, OP_PARAM_ACTIVE) != 0.0);
-        op->kbt        = (param_value(source, variation, OP_PARAM_KBT) != 0.0);
-        op->sync       = (param_value(source, variation, OP_PARAM_SYNC) != 0.0);
-        op->fixed      = (source->param[variation][OPERATOR_RATIO_FIXED_PARAM].value != 0);
-        op->ratio      = operator_ratio(coarse, fine);
-        op->fixedHz    = operator_fixed_hz(coarse, fine);
-        op->detune     = exp2(((param_value(source, variation, OP_PARAM_DETUNE) - 7.0) * DX_DETUNE_CENTS_PER_STEP) / 1200.0);
-        op->outLevel   = dx_word24(dx_level_entry(param_value(source, variation, OP_PARAM_LEVEL)) - DX_LEVEL_TOP);
-        op->keyVel     = (int32_t)lround(param_value(source, variation, OP_PARAM_KEYVEL)) * OP_SEVENTH_WORD;
-        op->rateScale  = (int32_t)lround(param_value(source, variation, OP_PARAM_RATESCALE)) * OP_RATESCALE_WORD;
-        op->breakPoint = ((int32_t)lround(param_value(source, variation, OP_PARAM_BRPT)) - OP_BREAKPOINT_E4) * OP_NOTE_WORD;
-        op->lCurve     = (uint8_t)source->param[variation][OP_PARAM_LCURVE].value;
-        op->rCurve     = (uint8_t)source->param[variation][OP_PARAM_RCURVE].value;
-        op->lDepth     = (int32_t)lround(param_value(source, variation, OP_PARAM_LDEPTH)) * OP_DEPTH_WORD;
-        op->rDepth     = (int32_t)lround(param_value(source, variation, OP_PARAM_RDEPTH)) * OP_DEPTH_WORD;
-        op->aMod       = param_value(source, variation, OP_PARAM_AMOD) / 7.0;
-
-        for (uint32_t s = 0; s < 4; s++) {
-            op->rate[s]  = dx_rate(param_value(source, variation, OP_PARAM_R1 + (2 * s)));
-            op->level[s] = dx_level_word(param_value(source, variation, OP_PARAM_R1 + (2 * s) + 1));
-        }
+        dx_fill_operator(op, source, variation);
 
         if (op->active) {
             node->active = true;
         }
     }
+}
+
+// §14.7 - an Operator with no router: the first of a set of six, its jacks on the node's own legs
+static void dx_build_solo(tSoundEngineParams * params, tEngineNode * node, tModule * module, uint32_t variation) {
+    node->dxSolo       = true;
+    node->dxKeyGate    = (param_value(module, variation, OP_PARAM_KBENV) != 0.0);
+    node->active       = false;
+
+    if ((params->dxOpCount + DX_OPERATORS) > MAX_DX_OPERATORS) {
+        return;
+    }
+    node->dxBase       = params->dxOpCount;
+    params->dxOpCount += DX_OPERATORS;
+
+    tDxOperator * op = &params->dxOp[node->dxBase];
+
+    memset(op, 0, DX_OPERATORS * sizeof(*op));
+    dx_fill_operator(op, module, variation);
+
+    for (uint32_t j = 0; j < DX_JACKS; j++) {
+        op->jackLeg[j] = ((node->in[j] >= 0) || ((node->backMask & (1u << j)) != 0u)) ? (int8_t)j : (int8_t)-1;
+    }
+
+    node->active       = op->active;
 }
 
 // notes §192
@@ -6129,7 +6317,7 @@ static void dx_gather_jacks(tSoundEngineParams * params, tModule * router, uint3
             continue;
         }
 
-        for (uint32_t j = 0; j < DX_JACKS; j++) {
+        for (uint32_t j = 0; j < DX_ROUTER_JACKS; j++) {
             int       jack   = connector_index_for_input(moduleTypeOperator, kDxJackInput[j], anyConnectorType);
             uint32_t  output = 0;
             tModule * source = (jack >= 0) ? module_feeding(op, (uint32_t)jack, &output) : NULL;
@@ -6277,7 +6465,7 @@ static int32_t add_node(tSoundEngineParams * params, tModule * module, uint32_t 
         }
 
         // §14.6 - the Operators' AMod and Pitch jacks, one leg per distinct source
-        if (kind == eNodeDx) {
+        if ((kind == eNodeDx) && (module->type == moduleTypeDXRouter)) {
             dx_gather_jacks(params, module, variation, depth, resolvedIn, resolvedSrcOut, &inCount, dxJackLeg);
         }
 
@@ -7309,9 +7497,9 @@ static int32_t add_node(tSoundEngineParams * params, tModule * module, uint32_t 
                 node->wave  = (wave > (uint32_t)eOscWaveDualSaw) ? eOscWaveDualSaw : (tOscWave)wave;
                 node->shape = wave_shape_word(param_value(module, variation, (uint32_t)p->shape) / 127.0);
             }
-            node->oscCornerLimit = ((module->type == moduleTypeOscC) || (module->type == moduleTypeOscD))
-                                   ? OSC_CORNER_LIMIT_PARTS : OSC_CORNER_LIMIT_MULTI;
-            node->shapeModAmount = shape_mod_amount(module, variation);
+            node->oscCornerQuotient = ((module->type == moduleTypeOscC) || (module->type == moduleTypeOscD))
+                                      ? OSC_CORNER_QUOTIENT : 0.0;
+            node->shapeModAmount    = shape_mod_amount(module, variation);
             set_osc_fm(node, module, variation);
             break;
         }
@@ -7399,7 +7587,11 @@ static int32_t add_node(tSoundEngineParams * params, tModule * module, uint32_t 
         }
         case eNodeDx:
         {
-            dx_build(params, node, module, variation, dxJackLeg);
+            if (module->type == moduleTypeOperator) {
+                dx_build_solo(params, node, module, variation);
+            } else {
+                dx_build(params, node, module, variation, dxJackLeg);
+            }
             break;
         }
         case eNodeEnv:
@@ -7411,7 +7603,7 @@ static int32_t add_node(tSoundEngineParams * params, tModule * module, uint32_t 
 
             // §17.4
             {
-                uint32_t  envJacks[3];
+                uint32_t  envJacks[MAX_NODE_INPUTS];   // the three, then ModADSR's and ModAHD's time jacks
                 uint32_t  envCount   = env_input_connectors(module->type, envJacks);
                 int       gateJack   = (envCount > ENV_INPUT_GATE) ? (int)envJacks[ENV_INPUT_GATE] : -1;
                 uint32_t  sourceLeg  = 0;
@@ -7811,7 +8003,8 @@ static bool rest_live_analysis(const tSoundEngineParams * p) {
                     // §14 - the Operators' envelopes rest at L4: silent there unless one rests above the bottom
                     case eNodeDx:
                     {
-                        now = anyIn;
+                        // §14.7 - on its own only its Gate jack can start it at rest
+                        now = (spec->dxSolo == true) ? ((spec->inCount > eDxJackGate) && in[eDxJackGate]) : anyIn;
 
                         for (uint32_t op = 0; (op < DX_OPERATORS) && (now == false); op++) {
                             now = ((spec->dxBase + op) < p->dxOpCount) && ((uint32_t)p->dxOp[spec->dxBase + op].level[3] > kDxLevelWords[0]);
@@ -7855,13 +8048,50 @@ static bool rest_live_analysis(const tSoundEngineParams * p) {
     return false;
 }
 
+// notes §234 - a tSoundEngineParams is 266 KB, nearly all of it nodes, and a patch uses a few dozen of the 128.
+// These three touch the nodes and Operators in use, and everything else whole.
+#define PARAMS_HEAD_BYTES    (offsetof(tSoundEngineParams, node))
+#define PARAMS_TAIL_BYTES    (sizeof(tSoundEngineParams) - offsetof(tSoundEngineParams, dxOpCount))
+
+static uint32_t params_nodes(const tSoundEngineParams * params) {
+    return (params->nodeCount < MAX_ENGINE_NODES) ? params->nodeCount : MAX_ENGINE_NODES;
+}
+
+static uint32_t params_ops(const tSoundEngineParams * params) {
+    return (params->dxOpCount < MAX_DX_OPERATORS) ? params->dxOpCount : MAX_DX_OPERATORS;
+}
+
+// Only for one that is cleared and filled by these alone: its own counts say what it holds
+static void params_clear(tSoundEngineParams * params) {
+    memset(params->node, 0, params_nodes(params) * sizeof(params->node[0]));
+    memset(params->dxOp, 0, params_ops(params) * sizeof(params->dxOp[0]));
+    memset(params, 0, PARAMS_HEAD_BYTES);
+    memset(&params->dxOpCount, 0, PARAMS_TAIL_BYTES);
+}
+
+// What lies past the counts in `to` is left as it was: nothing reads it. The counts are read from the copy, so a
+// source being written meanwhile cannot take it out of bounds.
+static void params_copy(tSoundEngineParams * to, const tSoundEngineParams * from) {
+    memcpy(to, from, PARAMS_HEAD_BYTES);
+    memcpy(&to->dxOpCount, &from->dxOpCount, PARAMS_TAIL_BYTES);
+    memcpy(to->node, from->node, params_nodes(to) * sizeof(to->node[0]));
+    memcpy(to->dxOp, from->dxOp, params_ops(to) * sizeof(to->dxOp[0]));
+}
+
+static bool params_differ(const tSoundEngineParams * a, const tSoundEngineParams * b) {
+    return (memcmp(a, b, PARAMS_HEAD_BYTES) != 0)
+           || (memcmp(&a->dxOpCount, &b->dxOpCount, PARAMS_TAIL_BYTES) != 0)
+           || (memcmp(a->node, b->node, params_nodes(a) * sizeof(a->node[0])) != 0)
+           || (memcmp(a->dxOp, b->dxOp, params_ops(a) * sizeof(a->dxOp[0])) != 0);
+}
+
 static void build_snapshot(SE_ARG, tSoundEngineParams * out) {
     static _Thread_local tSoundEngineParams snapshot;
     tModule *                               tapModule = NULL;
     uint32_t                                variation = 0;
 
-    // Zeroed whole, padding too: whether a build changed anything is decided by comparing bytes.
-    memset(&snapshot, 0, sizeof(snapshot));
+    // Zeroed, padding too: whether a build changed anything is decided by comparing bytes.
+    params_clear(&snapshot);
     snapshot.tap = -1;
 
     // §63 - the patch Volume: the same exp curve as a mixer level, in the active variation; off is silence
@@ -7931,6 +8161,8 @@ static void build_snapshot(SE_ARG, tSoundEngineParams * out) {
         }
     }
 
+    tSoundEngineStatus status = eStatusNoSource;   // notes §233 - its own until the build is done
+
     // notes §99
     {
         tapModule = find_output_module();
@@ -7941,10 +8173,10 @@ static void build_snapshot(SE_ARG, tSoundEngineParams * out) {
             add_note_senders(&snapshot, gPatchDescr[engine_slot()].activeVariation);
 
             if (snapshot.nodeCount > 0u) {
-                gStatus       = eStatusPlaying;
+                status        = eStatusPlaying;
                 gPlayingCount = snapshot.nodeCount;
             } else {
-                gStatus = eStatusNoOutput;
+                status = eStatusNoOutput;
             }
         } else {
             tNodeKind kind = eNodeOsc;
@@ -7952,7 +8184,7 @@ static void build_snapshot(SE_ARG, tSoundEngineParams * out) {
             variation = gPatchDescr[tapModule->key.slot].activeVariation;
 
             if (module_kind(tapModule, &kind) == false) {
-                gStatus = eStatusUnsupportedModule;
+                status = eStatusUnsupportedModule;
             } else {
                 snapshot.tap = add_node(&snapshot, tapModule, variation, 0);
 
@@ -7992,20 +8224,22 @@ static void build_snapshot(SE_ARG, tSoundEngineParams * out) {
                     // The kind lookup above already succeeded, so this is the node budget or the
                     // recursion guard, not an unknown module — most likely a patch that feeds back
                     // into itself.
-                    gStatus = eStatusChainTooDeep;
+                    status = eStatusChainTooDeep;
                 } else if (chain_has_source(&snapshot) == false) {
-                    gStatus = eStatusNoSource;
+                    status = eStatusNoSource;
                 } else if (chain_is_bypassed(&snapshot) == true) {
-                    gStatus = eStatusBypassed;
+                    status = eStatusBypassed;
                 } else {
-                    gStatus       = eStatusPlaying;
+                    status        = eStatusPlaying;
                     gPlayingCount = snapshot.nodeCount;
                 }
             }
         }
     }
 
-    if (gStatus != eStatusPlaying) {
+    gStatus = status;
+
+    if (status != eStatusPlaying) {
         snapshot.tap = -1;    // publish silence rather than a half-built chain
     }
 
@@ -8117,21 +8351,34 @@ static void build_snapshot(SE_ARG, tSoundEngineParams * out) {
     snapshot.topology      = topology_signature(&snapshot);
     snapshot.storedNote    = (gNote2Size[engine_slot()] > 0u) ? (int32_t)(gNote2[engine_slot()][0] >> 1) : -1; // notes §209
     snapshot.storedNoteSeq = gNote2Seq[engine_slot()];
+    stored_voice_notes(&snapshot, engine_slot());
     snapshot.voiceCount    = voice_count_for_patch(engine_slot());
     snapshot.restLive      = rest_live_analysis(&snapshot);
 
-    memcpy(out, &snapshot, sizeof(snapshot));
+    params_copy(out, &snapshot);
 }
 
 // §26.2 - one module's node alone, at the morph amounts in sBuildAxis. Its wiring is the base build's.
-static bool build_module_node(const tEngineNode * base, uint32_t variation, tEngineNode * out, tDxOperator * opsOut) {
+// `again` says the call before built this same node at other amounts: what feeds it is kept (notes §236).
+static bool build_module_node(const tEngineNode * base, uint32_t variation, bool again, tEngineNode * out, tDxOperator * opsOut) {
     static _Thread_local tSoundEngineParams part;
-    tModule *                               module = get_module_slot(engine_slot(), base->location, base->moduleIndex);
+    static _Thread_local int32_t            lastSelf = -1;
+    tModule *                               module   = get_module_slot(engine_slot(), base->location, base->moduleIndex);
 
-    memset(&part, 0, sizeof(part));
-    part.tap         = -1;
+    if ((again == true) && (lastSelf >= 0)) {
+        part.nodeCount = (uint32_t)lastSelf;   // everything before it feeds it
 
-    int32_t                                 self   = (module != NULL) ? add_node(&part, module, variation, 0) : -1;
+        // a router that found the Operator table full took none
+        if ((base->kind == eNodeDx) && ((part.node[lastSelf].dxBase + DX_OPERATORS) == part.dxOpCount)) {
+            part.dxOpCount -= DX_OPERATORS;
+        }
+    } else {
+        params_clear(&part);
+        part.tap = -1;
+    }
+    int32_t                                 self     = (module != NULL) ? add_node(&part, module, variation, 0) : -1;
+
+    lastSelf         = self;
 
     if (self < 0) {
         return false;
@@ -8255,18 +8502,18 @@ static void build_pair_table(tPairTable * pair, const tSoundEngineParams * base,
             sBuildAxis[eAxisVelocity] = axis_amount(eAxisVelocity, v);
             sBuildAxis[eAxisKey]      = axis_amount(eAxisKey, k);
 
-            if (build_module_node(&base->node[n], variation, &cell, ops) == false) {
+            if (build_module_node(&base->node[n], variation, (v + k) > 0u, &cell, ops) == false) {
                 cell = base->node[n];
                 memcpy(ops, &base->dxOp[base->node[n].dxBase], sizeof(ops));
             }
 
             for (uint32_t i = 0; i < pair->wordCount; i++) {
-                memcpy(&pair->value[v][k][i], (const char *)&cell + ((size_t)pair->word[i] * MORPH_WORD_BYTES),
+                memcpy(&pair->value[i][v][k], (const char *)&cell + ((size_t)pair->word[i] * MORPH_WORD_BYTES),
                        MORPH_WORD_BYTES);
             }
 
             for (uint32_t i = 0; i < pair->dxWordCount; i++) {
-                memcpy(&pair->dxValue[v][k][i], (const char *)ops + ((size_t)pair->dxWord[i] * MORPH_WORD_BYTES),
+                memcpy(&pair->dxValue[i][v][k], (const char *)ops + ((size_t)pair->dxWord[i] * MORPH_WORD_BYTES),
                        MORPH_WORD_BYTES);
             }
         }
@@ -8319,7 +8566,7 @@ static void build_axis_table(SE_ARG, tMorphAxis axis, const tSoundEngineParams *
                 memcpy(ops, &base->dxOp[base->node[n].dxBase], DX_OPERATORS * sizeof(tDxOperator));
             }
 
-            if (build_module_node(&base->node[n], variation, cell, ops) == false) {
+            if (build_module_node(&base->node[n], variation, row > 0u, cell, ops) == false) {
                 *cell = base->node[n];
             }
         }
@@ -8351,16 +8598,23 @@ static void update_from_patch_one(void) {
     }
     cable_chain_index_begin();   // cableChain notes §5: one pass over the cables for all three builds
 
+    memset(sAxisRead, 0, sizeof(sAxisRead));
+    build_snapshot(tEngineIdx, &snapshot);
+    bool                                    axisUsed[eAxisCount];
+
+    memcpy(axisUsed, sAxisRead, sizeof(axisUsed));
+
     // §26.2 - at each per-voice morph's full amount as well, so a changed range is seen even when
-    // nothing else moved
+    // nothing else moved. An axis the build above never asked for cannot change it (notes §234).
     for (uint32_t axis = 0; axis < eAxisCount; axis++) {
+        if (axisUsed[axis] == false) {
+            params_copy(&probe[axis], &snapshot);
+            continue;
+        }
         sBuildAxis[axis] = 1.0;
         build_snapshot(tEngineIdx, &probe[axis]);
         sBuildAxis[axis] = 0.0;
     }
-
-    build_snapshot(tEngineIdx, &snapshot);
-    cable_chain_index_end();
 
     // How many voices the audio thread may allocate. Published separately as well as in the snapshot
     // because the note stack asks the same question from the MIDI thread, where reading the whole
@@ -8379,10 +8633,10 @@ static void update_from_patch_one(void) {
 
     for (uint32_t axis = 0; axis < eAxisCount; axis++) {
         probe[axis].build = gAxisProbe[axis].build;
-        changed           = changed || (memcmp(&probe[axis], &gAxisProbe[axis], sizeof(tSoundEngineParams)) != 0);
+        changed           = changed || params_differ(&probe[axis], &gAxisProbe[axis]);
     }
 
-    changed        = changed || (memcmp(&snapshot, &gParams, sizeof(snapshot)) != 0);
+    changed        = changed || params_differ(&snapshot, &gParams);
 
     if (changed == true) {
         snapshot.build             = ++gBuildSerial;
@@ -8390,7 +8644,7 @@ static void update_from_patch_one(void) {
         gVoiceMorphs.build         = snapshot.build;
 
         for (uint32_t axis = 0; axis < eAxisCount; axis++) {
-            memcpy(&gAxisProbe[axis], &probe[axis], sizeof(tSoundEngineParams));
+            params_copy(&gAxisProbe[axis], &probe[axis]);
             build_axis_table(tEngineIdx, (tMorphAxis)axis, &snapshot, &probe[axis]);
         }
 
@@ -8438,11 +8692,12 @@ static void update_from_patch_one(void) {
 
         atomic_fetch_add(&gVoiceMorphsSeq, 1);
     }
+    cable_chain_index_end();   // after the tables, which build nodes too (notes §236)
 
     // notes §231 - unchanged, it is not republished, so the audio thread keeps the copy it has
     if (changed == true) {
         atomic_fetch_add(&gParamsSeq, 1);    // now odd — a reader seeing this discards its copy
-        memcpy(&gParams, &snapshot, sizeof(snapshot));
+        params_copy(&gParams, &snapshot);
         atomic_fetch_add(&gParamsSeq, 1);    // even again, snapshot is whole
     }
     pthread_mutex_unlock(&gParamsWriteMutex);
@@ -8500,6 +8755,19 @@ void sound_engine_update_from_patch(void) {
 
 // §26.2 - audio thread: take the per-voice tables when new ones are whole, and use them only with
 // their own build. Only the cells in use are copied.
+// notes §234 - the words in use only; the counts are clamped as they are read, since a build may be writing them
+static void pair_table_copy(tPairTable * to, const tPairTable * from) {
+    uint32_t words   = from->wordCount;
+    uint32_t dxWords = from->dxWordCount;
+
+    to->wordCount   = (words < PAIR_MAX_WORDS) ? words : PAIR_MAX_WORDS;
+    to->dxWordCount = (dxWords < PAIR_MAX_WORDS) ? dxWords : PAIR_MAX_WORDS;
+    memcpy(to->word, from->word, sizeof(to->word));
+    memcpy(to->dxWord, from->dxWord, sizeof(to->dxWord));
+    memcpy(to->value, from->value, to->wordCount * sizeof(to->value[0]));
+    memcpy(to->dxValue, from->dxValue, to->dxWordCount * sizeof(to->dxValue[0]));
+}
+
 static void refresh_voice_morphs(SE_ARG, uint64_t build) {
     uint32_t seq = atomic_load(&gVoiceMorphsSeq);
 
@@ -8511,7 +8779,10 @@ static void refresh_voice_morphs(SE_ARG, uint64_t build) {
         memcpy(gVoiceMorphsAudio.mergedSlot, gVoiceMorphs.mergedSlot, sizeof(gVoiceMorphsAudio.mergedSlot));
         memcpy(gVoiceMorphsAudio.mergedDxSlot, gVoiceMorphs.mergedDxSlot, sizeof(gVoiceMorphsAudio.mergedDxSlot));
         memcpy(gVoiceMorphsAudio.pairSlot, gVoiceMorphs.pairSlot, sizeof(gVoiceMorphsAudio.pairSlot));
-        memcpy(gVoiceMorphsAudio.pair, gVoiceMorphs.pair, gVoiceMorphs.pairCount * sizeof(tPairTable));
+
+        for (uint32_t k = 0; (k < gVoiceMorphs.pairCount) && (k < MAX_PAIR_NODES); k++) {
+            pair_table_copy(&gVoiceMorphsAudio.pair[k], &gVoiceMorphs.pair[k]);
+        }
 
         for (uint32_t axis = 0; axis < eAxisCount; axis++) {
             const tMorphTable * from   = &gVoiceMorphs.axis[axis];
@@ -8569,6 +8840,57 @@ static const tDxOperator * voice_morph_ops(SE_ARG, tMorphAxis axis, const tEngin
     return table->dxOp[row][table->dxSlot[n]];
 }
 
+// §26.2.2, §26.2.3 - one DX node's Operators where both axes move them, for a pair of axis rows
+static void merge_dx_ops(SE_ARG, const tSoundEngineParams * params, uint32_t n, const uint8_t * rows, tDxOperator * out) {
+    const tVoiceMorphs * morphs   = &gVoiceMorphsAudio;
+    const tMorphTable *  vel      = &morphs->axis[eAxisVelocity];
+    const tMorphTable *  key      = &morphs->axis[eAxisKey];
+    uint8_t              velRow   = rows[eAxisVelocity];
+    uint8_t              keyRow   = rows[eAxisKey];
+    int8_t               pairSlot = morphs->pairSlot[n];
+
+    merge_moved_words(out, &params->dxOp[params->node[n].dxBase], DX_SET_WORDS,
+                      vel->dxOp[velRow][vel->dxSlot[n]], vel->dxMoves[vel->dxSlot[n]],
+                      key->dxOp[keyRow][key->dxSlot[n]], key->dxMoves[key->dxSlot[n]]);
+
+    if (pairSlot >= 0) {
+        const tPairTable * pair = &morphs->pair[pairSlot];
+
+        for (uint32_t i = 0; i < pair->dxWordCount; i++) {
+            memcpy((char *)out + ((size_t)pair->dxWord[i] * MORPH_WORD_BYTES),
+                   &pair->dxValue[i][velRow][keyRow], MORPH_WORD_BYTES);
+        }
+    }
+}
+
+// §14.2a - the six Operators as the voice's previous note left them; `scratch` holds a merge
+static const tDxOperator * dx_rest_ops(SE_ARG, const tSoundEngineParams * params, uint32_t n, uint32_t voice, const tDxOperator * ops,
+                                       tDxOperator * scratch) {
+    const tVoiceMorphs * morphs = &gVoiceMorphsAudio;
+    uint8_t              rows[eAxisCount];
+
+    if ((gVoiceMorphsUsable == false) || (params->node[n].postMix == true)) {
+        return ops;
+    }
+    rows[eAxisVelocity] = velocity_row(gVoice[voice].restVelocity);
+    rows[eAxisKey]      = key_row(tEngineIdx, gVoice[voice].restNote);
+
+    if (morphs->mergedDxSlot[n] >= 0) {
+        merge_dx_ops(tEngineIdx, params, n, rows, scratch);
+        return scratch;
+    }
+
+    for (uint32_t axis = 0; axis < eAxisCount; axis++) {
+        int8_t slot = morphs->axis[axis].dxSlot[n];
+
+        if (slot >= 0) {
+            return morphs->axis[axis].dxOp[rows[axis]][slot];
+        }
+    }
+
+    return ops;
+}
+
 // §26.2.2 - the merged nodes for one set of axis rows. `rows` is a voice's pair, or gFxRow for the
 // post-mix nodes, which follow the latest note.
 static void merge_nodes_for(SE_ARG, const tSoundEngineParams * params, const uint8_t * rows,
@@ -8592,9 +8914,7 @@ static void merge_nodes_for(SE_ARG, const tSoundEngineParams * params, const uin
         int8_t dxSlot   = morphs->mergedDxSlot[n];
 
         if (dxSlot >= 0) {
-            merge_moved_words(outOps[dxSlot], &params->dxOp[params->node[n].dxBase], DX_SET_WORDS,
-                              vel->dxOp[velRow][vel->dxSlot[n]], vel->dxMoves[vel->dxSlot[n]],
-                              key->dxOp[keyRow][key->dxSlot[n]], key->dxMoves[key->dxSlot[n]]);
+            merge_dx_ops(tEngineIdx, params, n, rows, outOps[dxSlot]);
         }
         // §26.2.3 - LAST, over whichever axis the merges above took: the words both axes move are
         // right only in the build at this voice's PAIR of amounts.
@@ -8605,14 +8925,7 @@ static void merge_nodes_for(SE_ARG, const tSoundEngineParams * params, const uin
 
             for (uint32_t i = 0; i < pair->wordCount; i++) {
                 memcpy((char *)&outNode[slot] + ((size_t)pair->word[i] * MORPH_WORD_BYTES),
-                       &pair->value[velRow][keyRow][i], MORPH_WORD_BYTES);
-            }
-
-            if (dxSlot >= 0) {
-                for (uint32_t i = 0; i < pair->dxWordCount; i++) {
-                    memcpy((char *)outOps[dxSlot] + ((size_t)pair->dxWord[i] * MORPH_WORD_BYTES),
-                           &pair->dxValue[velRow][keyRow][i], MORPH_WORD_BYTES);
-                }
+                       &pair->value[i][velRow][keyRow], MORPH_WORD_BYTES);
             }
         }
     }
@@ -8679,14 +8992,18 @@ static const tSoundEngineParams * read_params(SE_ARG) {
         if (before == gLastGoodSeq) {
             break;       // notes §229: nothing published since the last read
         }
-        copy = gParams;
+        params_copy(&copy, &gParams);
 
         // notes §100
         atomic_thread_fence(memory_order_acquire);
 
         if (atomic_load(&gParamsSeq) == before) {
-            gLastGoodParams = copy;
-            gLastGoodSeq    = before;
+            if (gLastGoodSeq == 0u) {
+                gLastGoodParams = copy;   // whole the first time: a page never written slows every read near it (notes §234)
+            } else {
+                params_copy(&gLastGoodParams, &copy);
+            }
+            gLastGoodSeq = before;
             break;
         }
     }
@@ -8941,6 +9258,7 @@ static double delay_step(SE_ARG, uint32_t line, double input, double fbModIn, do
     gDelayHpB[line]   = dly_sat((int64_t)b + (((int64_t)f * high) >> 23));
     gDelayFb[line]    = dly_sat(((int64_t)y * fb) >> 23);
     gDelayWrite[line] = (write + 1) % DELAY_LINE_SAMPLES;
+    gDelayUsed[line]  = true;
 
     // §24.6 - DelayB's modulation stage, after the tap: FB and DryWet plus four times input x amount,
     // floored at zero, for the next sample.
@@ -8995,6 +9313,7 @@ static double dly_single_step(SE_ARG, uint32_t line, double input, double modIn,
 
     mem[write]        = (float)input;
     gDelayWrite[line] = (write + 1u) % DELAY_LINE_SAMPLES;
+    gDelayUsed[line]  = true;
 
     return delay_ring_lagrange(mem, write, back);
 }
@@ -9045,6 +9364,7 @@ static void dly_stereo_step(SE_ARG, const tEngineNode * spec, double input, doub
         gDelayHp[l]          = dly_sat(t);
         gDelayHpB[l]         = dly_sat((int64_t)b + (((int64_t)f * high) >> 23));
         gDelayWrite[l]       = (write + 1) % DELAY_LINE_SAMPLES;
+        gDelayUsed[l]        = true;
     }
 
     gDelayFb[line]      = dly_sat((((int64_t)y[0] * spec->dlyStereoFb[0]) + ((int64_t)y[1] * spec->dlyStereoFb[2])) >> 23);
@@ -9438,7 +9758,7 @@ static void keyquant_build(tEngineNode * node, tModule * module, uint32_t variat
 static double keyquant_step(const tEngineNode * spec, double input) {
     int32_t in      = (int32_t)fmax(-8388608.0, fmin(8388607.0, floor(input * KQ_WORD)));
     int64_t scaled  = 2 * (int64_t)spec->kqRange * in;
-    int64_t a       = scaled - ((int64_t)spec->kqOffset << 24);
+    int64_t a       = scaled - ((int64_t)spec->kqOffset * 0x1000000);
     int32_t shifted = dsp_limit24(a);
     int64_t octaves;
     int64_t result;
@@ -9781,7 +10101,18 @@ static const int32_t kCompRelease[128] = {
     50,     49,   47,   45,   44,   42,   41, 39
 };
 
-static int32_t       kCompGain[128]; // §25.2 - 2^(-k/4) and the step to the next, built by comp_words()
+static int32_t       kCompGain[128]; // §25.2 - 2^(-k/4) and the step to the next, built by comp_gain_build()
+
+// notes §233 - once, before any thread can read it
+__attribute__((constructor)) static void comp_gain_build(void) {
+    for (int32_t k = 0; k < 64; k++) {
+        int32_t v    = (int32_t)fmin(0x7fffff, lround(8388608.0 * exp2(-(double)k / 4.0)));
+        int32_t next = (k < 63) ? (int32_t)fmin(0x7fffff, lround(8388608.0 * exp2(-(double)(k + 1) / 4.0))) : 0;
+
+        kCompGain[2 * k]       = v;
+        kCompGain[(2 * k) + 1] = v - next;
+    }
+}
 
 static int32_t comp_table_word(const int32_t * table, double dial) {
     int32_t v16 = (int32_t)floor(dial * 256.0);
@@ -9826,14 +10157,6 @@ static void comp_words(tEngineNode * node, double thrDial, double ratioDial, dou
     node->compMakeup   = (double)(pow60 >> 7);
     node->attackCoeff  = (double)comp_table_word(kCompAttack, atkDial);
     node->releaseCoeff = (double)comp_table_word(kCompRelease, relDial);
-
-    for (int32_t k = 0; k < 64; k++) {
-        int32_t v    = (int32_t)fmin(0x7fffff, lround(8388608.0 * exp2(-(double)k / 4.0)));
-        int32_t next = (k < 63) ? (int32_t)fmin(0x7fffff, lround(8388608.0 * exp2(-(double)(k + 1) / 4.0))) : 0;
-
-        kCompGain[2 * k]       = v;
-        kCompGain[(2 * k) + 1] = v - next;
-    }
 }
 
 // §25.2 - one sample, in the instrument's integer arithmetic: an instant peak with an exponential
@@ -10131,6 +10454,26 @@ bool sound_engine_module_meter(uint32_t location, uint32_t moduleIndex, uint32_t
     return true;
 }
 
+// notes §237
+bool sound_engine_output_meter(uint32_t location, uint32_t moduleIndex, uint32_t output, uint32_t * value) {
+    SE_LOCAL;
+
+    if (  (value == NULL) || (location >= (uint32_t)locationMax) || (moduleIndex >= MAX_NUM_MODULES)
+       || (atomic_load_explicit(&gActive, memory_order_relaxed) == false)) {
+        return false;
+    }
+    atomic_store_explicit(&gSignalAsked, SIGNAL_METER_ASK_POLLS, memory_order_relaxed);
+
+    uint32_t stored = atomic_load_explicit(&gOutputMeter[location][moduleIndex][(output < NODE_OUTPUTS) ? output : (NODE_OUTPUTS - 1u)],
+                                           memory_order_relaxed);
+
+    if ((stored & METER_WRITTEN) == 0u) {
+        return false;       // not played
+    }
+    *value = stored & METER_VALUE_MASK;
+    return true;
+}
+
 void sound_engine_render_chorus(double deviceRate, uint32_t detuneValue, uint32_t amountValue,
                                 const float * in, float * out, uint32_t frames) {
     if ((in == NULL) || (out == NULL) || (frames == 0) || (deviceRate <= 0.0)) {
@@ -10162,12 +10505,19 @@ void sound_engine_render_chorus(double deviceRate, uint32_t detuneValue, uint32_
 static double advance_phase(double * phase, double dt) {
     double current = *phase + dt;
 
-    while (current >= 1.0) {
+    // notes §235 - never a turn at a time past the first
+    if (current >= 1.0) {
         current -= 1.0;
-    }
 
-    while (current < 0.0) {    // §6.8 - through-zero FM
+        if (current >= 1.0) {
+            current -= floor(current);
+        }
+    } else if (current < 0.0) {    // §6.8 - through-zero FM
         current += 1.0;
+
+        if (current < 0.0) {
+            current -= floor(current);
+        }
     }
     *phase = current;
     return current;
@@ -10808,7 +11158,7 @@ static void freqshift_step(SE_ARG, uint32_t voice, const tEngineNode * spec, dou
     *up    = phaser_sat((c1 * h[0]) - (s1 * h[1])) * 4.0;
 }
 
-static double osc_corner(double distance, double inc96, double squareLimit);
+static double osc_corner(double distance, double inc96, double quotient);
 
 static double osc_pm_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec, double hz, double phaseMod, bool sync) {
     if (sync == true) {    // §6.6 - the accumulator restarts from the sync word, then takes this sample's step
@@ -10828,7 +11178,7 @@ static double osc_pm_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode 
         double inc96 = hz / OSC_INSTRUMENT_RATE;
         double top   = (c < 0.5) ? c : (c - 1.0);
 
-        return x + osc_corner(c - 0.5, inc96, OSC_CORNER_LIMIT_PARTS) - osc_corner(top, inc96, OSC_CORNER_LIMIT_PARTS);
+        return x + osc_corner(c - 0.5, inc96, OSC_CORNER_QUOTIENT) - osc_corner(top, inc96, OSC_CORNER_QUOTIENT);
     }
     double              x2 = x * x;
 
@@ -11132,7 +11482,7 @@ static void dx_envelope_tick(SE_ARG, uint32_t voice, uint32_t slot, const tDxOpe
     uint32_t seg   = gDxEnvStage[voice][slot];
     int64_t  level = gDxLevel[voice][slot];
     bool     hold  = (seg == (uint32_t)eDxHold) || (seg == (uint32_t)eDxIdle);
-    uint32_t s     = (seg == (uint32_t)eDxRelease) ? 3u : seg;
+    uint32_t s     = (seg > 3u) ? 3u : seg;   // the release reads the last pair; idle reads one it does not use
     int64_t  goal  = ((int64_t)op->level[s] * DX_ACC_WORD) + offset;
     int32_t  rate  = hold ? 0 : op->rate[s];
     int64_t  step  = 0;
@@ -11171,7 +11521,12 @@ static void dx_envelope_tick(SE_ARG, uint32_t voice, uint32_t slot, const tDxOpe
 }
 
 // §14.2 - the amplitude a log level reads, between whole steps of kDxAmpWords
+#define DX_AMP_STEPS    (128)   // whole steps of kDxAmpWords; a level past the last one holds there
+
 static double dx_amplitude(int32_t level) {
+    if (level >= (DX_AMP_STEPS << 16)) {
+        return (double)kDxAmpWords[DX_AMP_STEPS] / DSP_WORD_PER_ENGINE;
+    }
     uint32_t whole = (uint32_t)level >> 16;
     double   part  = (double)(level & 0xffff) / 65536.0;
     double   lo    = kDxAmpWords[whole];
@@ -11180,7 +11535,8 @@ static double dx_amplitude(int32_t level) {
 }
 
 // §14 - one sample of a DXRouter and its Operators, for one voice.
-#define DX_PITCH_JACK_UNITY    (0.5)   // §14.6 - +32 units on the Pitch jack is the key's own pitch
+#define DX_FREQ_JACK_UNITY     (0.5)   // §14.6 - +32 units on the Freq jack leaves the frequency alone
+#define DX_PITCH_JACK_SEMIS    (64.0)  // §14.6 - a semitone a unit on the Pitch jack
 #define DX_AMOD_GAIN_MAX       (8.0)   // §14.6 - the 24-bit word at 0x7fffff against unity's 0x100000
 
 static double signal_in(const tEngineNode * spec, double value[][NODE_OUTPUTS], uint32_t input);
@@ -11192,27 +11548,78 @@ static double dx_jack(const tEngineNode * spec, double value[][NODE_OUTPUTS], co
     return (leg >= 0) ? signal_in(spec, value, (uint32_t)leg) : unpatched;
 }
 
-static double dx_step(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode * spec, const tDxOperator * ops, double voicePitch,
-                      double value[][NODE_OUTPUTS]) {
+// §14.4 - a key as the Keyboard's Note carries it, and a velocity as its Lin does, to index kDxVelocityWords
+static int32_t dx_key_word(SE_ARG, int32_t note) {
+    return (note + (int32_t)lround(gKeyMorphShift) - (int32_t)KEYBOARD_PITCH_ZERO) * OP_NOTE_WORD;   // §63a
+}
+
+static uint32_t dx_velocity_index(uint32_t velocity) {
+    uint32_t index = ((velocity * (uint32_t)DSP_WORD_PER_ENGINE) / 127u) >> DX_VEL_INDEX_SHIFT;
+
+    return (index > 127u) ? 127u : index;
+}
+
+// §14.2a - whether an Operator's Note or Vel follows the key: always in a router, else by what is cabled to it
+static bool dx_jack_is_keyed(const tSoundEngineParams * params, const tEngineNode * spec, const tDxOperator * op, uint32_t jack) {
+    int32_t source = (op->jackLeg[jack] >= 0) ? (int32_t)spec->in[op->jackLeg[jack]] : -1;
+
+    return (spec->dxSolo == false) || ((source >= 0) && (params->node[source].kind == eNodeKeyboard));
+}
+
+// §14.2a - every Operator of an idle voice where its last note left it: at L4, as that note's morphs and offset put it
+static void dx_settle(SE_ARG, uint32_t voice, uint32_t node, const tSoundEngineParams * params, const tEngineNode * spec,
+                      const tDxOperator * ops, int32_t noteWord, uint32_t velIndex) {
+    static _Thread_local tDxOperator scratch[DX_OPERATORS];
+    const tDxOperator *              rest = dx_rest_ops(tEngineIdx, params, node, voice, ops, scratch);
+
+    if (dx_jack_is_keyed(params, spec, &ops[0], eDxJackNote) == true) {
+        noteWord = dx_key_word(tEngineIdx, gVoice[voice].restNote);
+    }
+
+    if (dx_jack_is_keyed(params, spec, &ops[0], eDxJackVel) == true) {
+        velIndex = dx_velocity_index(gVoice[voice].restVelocity);
+    }
+
+    for (uint32_t k = 0; k < DX_OPERATORS; k++) {
+        int64_t level = ((int64_t)rest[k].level[3] * DX_ACC_WORD) + dx_level_offset(&rest[k], noteWord, velIndex);
+
+        gDxLevel[voice][spec->dxBase + k]    = (int32_t)(((level < 0) ? 0 : level) >> 24);
+        gDxEnvStage[voice][spec->dxBase + k] = eDxIdle;
+    }
+}
+
+static double dx_step(SE_ARG, uint32_t voice, uint32_t node, const tSoundEngineParams * params, const tEngineNode * spec,
+                      const tDxOperator * ops, double voicePitch, double value[][NODE_OUTPUTS]) {
     const tDxAlgorithm * alg               = dx_algorithm(spec->dxAlgorithm);
     double               out[DX_OPERATORS] = {0.0};
     double               mix               = 0.0;
-    bool                 gate              = gVoice[voice].gate;
-    bool                 strike            = gate && ((gDxGate[voice][node] == false) || (gDxTrigger[voice][node] != gVoice[voice].trigger));
+    bool                 keyed             = (spec->dxSolo == false) || (spec->dxKeyGate == true);   // §14.7
+    bool                 gate              = ((keyed == true) && (gVoice[voice].gate == true))
+                                             || ((spec->dxSolo == true) && (dx_jack(spec, value, &ops[0], eDxJackGate, 0.0) > 0.0));
+    bool                 strike            = gate && (  (gDxGate[voice][node] == false)
+                                                     || ((keyed == true) && (gDxTrigger[voice][node] != gVoice[voice].trigger)));
     double               note              = (voicePitch >= 0.0) ? voicePitch : 64.0;
     double               noteHz            = 440.0 * exp2((note - MIDI_NOTE_A440) / 12.0);
     bool                 tick              = (gEnvTick[voice][node] <= 0.0);
 
     // §14.4 - what the Operators' Note and Vel inputs carry from the Keyboard
-    int32_t              noteWord          = (((gVoice[voice].note >= 0) ? gVoice[voice].note : gLastKey) + (int32_t)lround(gKeyMorphShift) - (int32_t)KEYBOARD_PITCH_ZERO) * OP_NOTE_WORD;   // §63a
-    uint32_t             velIndex          = (((uint32_t)gVoice[voice].velocity * (uint32_t)DSP_WORD_PER_ENGINE) / 127u) >> DX_VEL_INDEX_SHIFT;
+    int32_t              noteWord          = dx_key_word(tEngineIdx, (gVoice[voice].note >= 0) ? gVoice[voice].note : gLastKey);
+    uint32_t             velIndex          = dx_velocity_index(gVoice[voice].velocity);
 
+    if (spec->dxSolo == true) {   // §14.7 - from its own jacks, E4 and 0 where nothing is patched
+        noteWord = (int32_t)lround(dx_jack(spec, value, &ops[0], eDxJackNote, 0.0) * DSP_WORD_PER_ENGINE);
+        velIndex = (uint32_t)lround(fmax(dx_jack(spec, value, &ops[0], eDxJackVel, 0.0), 0.0) * DSP_WORD_PER_ENGINE) >> DX_VEL_INDEX_SHIFT;
+    }
     velIndex               = (velIndex > 127u) ? 127u : velIndex;
 
     if (tick == true) {
         gEnvTick[voice][node]  += 1.0;
         gDxGate[voice][node]    = gate;
         gDxTrigger[voice][node] = gVoice[voice].trigger;
+
+        if ((strike == true) && (gVoice[voice].restTrigger == gVoice[voice].trigger)) {
+            dx_settle(tEngineIdx, voice, node, params, spec, ops, noteWord, velIndex);
+        }
     }
     gEnvTick[voice][node] -= ENV_TICK_HZ / gSampleRate;
 
@@ -11230,13 +11637,6 @@ static double dx_step(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode *
         }
 
         if (tick == true) {
-            // §14.2a - a note on an idle voice starts from where the envelope rests, as on the instrument
-            if ((strike == true) && (gVoice[voice].restTrigger == gVoice[voice].trigger)) {
-                int64_t rest = ((int64_t)op->level[3] * DX_ACC_WORD) + dx_level_offset(op, noteWord, velIndex);
-
-                gDxLevel[voice][slot]    = (int32_t)(((rest < 0) ? 0 : rest) >> 24);
-                gDxEnvStage[voice][slot] = eDxIdle;
-            }
             // §14.2 - the level steps first; then a gate edge or a gate down moves the segment
             dx_envelope_tick(tEngineIdx, voice, slot, op, dx_level_offset(op, noteWord, velIndex), dx_rate_offset(op, noteWord));
 
@@ -11255,22 +11655,25 @@ static double dx_step(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode *
             gDxAmp[voice][slot] = dx_amplitude(gDxLevel[voice][slot]) * fmin(fmax(aModGain, 0.0), DX_AMOD_GAIN_MAX);
         }
 
+        if (spec->dxSolo == true) {
+            fm = dx_jack(spec, value, op, eDxJackFm, 0.0);
+        }
+
         for (uint32_t m = (uint32_t)k + 1u; m < DX_OPERATORS; m++) {
             if ((alg->target[m] & (1u << (uint32_t)k)) != 0) {
                 fm += out[m];
             }
         }
 
-        if ((uint32_t)k == (alg->feedbackTo - 1u)) {    // §14.3 - the source's last sample
+        if ((spec->dxSolo == false) && ((uint32_t)k == (alg->feedbackTo - 1u))) {    // §14.3 - the source's last sample
             fm += spec->dxFeedback * gDxOut[voice][spec->dxBase + alg->feedbackFrom - 1u][0];
         }
-        // §14.6 - the Pitch jack is a linear factor in place of the key
-        {
-            int8_t pitchLeg = op->jackLeg[eDxJackPitch];
-            double linear   = (pitchLeg >= 0) ? (signal_in(spec, value, (uint32_t)pitchLeg) / DX_PITCH_JACK_UNITY)
-                              : ((op->kbt && (op->fixed == false)) ? (noteHz / DX_E4_HZ) : 1.0);
+        // §14.6 - Pitch in semitones on top of the key, Freq a linear factor on the whole; Fixed tracks too
+        hz                     = (op->fixed ? op->fixedHz : (DX_E4_HZ * op->ratio)) * (op->kbt ? (noteHz / DX_E4_HZ) : 1.0)
+                                 * (dx_jack(spec, value, op, eDxJackFreq, DX_FREQ_JACK_UNITY) / DX_FREQ_JACK_UNITY);
 
-            hz = (op->fixed ? op->fixedHz : (DX_E4_HZ * op->ratio)) * linear;
+        if (op->jackLeg[eDxJackPitch] >= 0) {
+            hz *= exp2(dx_jack(spec, value, op, eDxJackPitch, 0.0) * DX_PITCH_JACK_SEMIS / 12.0);
         }
         gDxPhase[voice][slot] += (hz * op->detune) / gSampleRate;
         gDxPhase[voice][slot] -= floor(gDxPhase[voice][slot]);
@@ -11280,6 +11683,10 @@ static double dx_step(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode *
         }
         gDxOut[voice][slot][0] = y;
         out[k]                 = y;
+    }
+
+    if (spec->dxSolo == true) {
+        return out[0];
     }
 
     for (uint32_t k = 0; k < DX_OPERATORS; k++) {
@@ -11296,7 +11703,7 @@ static bool dx_voice_sounding(SE_ARG, const tSoundEngineParams * params, const t
     for (uint32_t k = 0; k < DX_OPERATORS; k++) {
         uint32_t slot = spec->dxBase + k;
 
-        if ((params->dxOp[slot].present == true) && ((gVoice[voice].gate == true) || (gDxLevel[voice][slot] > 0))) {
+        if ((params->dxOp[slot].present == true) && (((spec->dxSolo == false) && (gVoice[voice].gate == true)) || (gDxLevel[voice][slot] > 0))) {
             return true;
         }
     }
@@ -11584,26 +11991,52 @@ static double oscdual_wave(SE_ARG, uint32_t voice, uint32_t node, const tEngineN
     return out;
 }
 
-// §6.3 - a corner's correction; distance in cycles from it, inc96 the phase step per 96 kHz sample
-static double osc_corner(double distance, double inc96, double squareLimit) {
-    double v = OSC_EDGE_SAMPLES - (fabs(distance) / inc96);
+// §6.3c - how much of an edge's rounding is left at a distance from it, squared. Distance and step in words.
+static double osc_edge_near(double distance, double step, double quotient, double scale) {
+    int    exponent = 0;
+    double mantissa = frexp(fmin(step, OSC_WORD_ONE), &exponent);
+    double slope    = floor(quotient / mantissa) + ((exponent == 0) ? OSC_EDGE_CARRY : 0.0);
+    double near     = osc_wrap_two(1.0 - (ldexp(distance * slope, -exponent) / scale));
 
-    if (v <= 0.0) {
-        return 0.0;
-    }
-    return (2.0 * inc96) * v * fmin(v * v, squareLimit) / 6.0;
+    return near * near;
 }
 
-// §6.3 - high from half the offset to half a cycle, and DC-free
-static double osc_offset_pulse(double phase, double edge, double offset) {
-    return osc_square(fmod(phase + 1.0 - (0.5 * offset), 1.0), edge, 0.5 * (1.0 - offset)) + offset;
+// §6.3 - what is left of a step's rounding, two samples either side
+static double osc_step_near(double distance, double inc96) {
+    double step = 2.0 * inc96;
+
+    return (distance < (2.0 * step)) ? osc_edge_near(distance, step, OSC_EDGE_QUOTIENT, 2.0 * OSC_EDGE_QUOTIENT) : 0.0;
+}
+
+// §6.3 - a corner's correction, a sample either side; distance in cycles from it, inc96 the phase step per 96 kHz sample
+static double osc_corner(double distance, double inc96, double quotient) {
+    double away = 2.0 * fabs(distance);
+    double step = 2.0 * fabs(inc96);
+
+    return (away < step) ? (0.5 * step * osc_edge_near(away, step, quotient, OSC_EDGE_QUOTIENT)) : 0.0;
+}
+
+// §6.3 - rises through 0 at phase 0, steps down at phase 0.5
+static double osc_basic_saw(double phase, double inc96) {
+    double p    = osc_instrument_phase(phase);
+    double near = osc_step_near(1.0 - fabs(p), inc96);
+
+    return (p < 0.0) ? (p + near) : (p - near);
+}
+
+// §6.3 - high from half the offset to half a cycle, and DC-free. Only the nearer edge is rounded, so a pulse
+// too narrow to draw leaves a click (§6.3b).
+static double osc_offset_pulse(double phase, double inc96, double offset) {
+    double p     = osc_instrument_phase(phase);
+    double other = osc_wrap_two(p - offset - 1.0);    // wraps on the rising edge, as p does on the falling one
+    double near  = osc_step_near(1.0 - fmax(fabs(p), fabs(other)), inc96);
+
+    return (p > offset) ? (offset + 1.0 - near) : (offset - 1.0 + near);
 }
 
 // dt is the phase step per call, inc96 the step per 96 kHz sample (§6.3)
 static double osc_waveform(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode * spec, double phase, double dt,
                            double inc96, double shape) {
-    double edge = fmin(OSC_EDGE_SAMPLES * inc96, 0.5);
-
     // The shape oscillators have their own eight waveforms, and Shape morphs each of them rather
     // than acting as a pulse width, so they do not share the switch below.
     if (spec->kind == eNodeOscShp) {
@@ -11620,23 +12053,23 @@ static double osc_waveform(SE_ARG, uint32_t voice, uint32_t node, const tEngineN
             // notes §152
             double trough = (phase < 0.5) ? phase : (phase - 1.0);
 
-            return osc_triangle(phase, 0.5) + osc_corner(trough, inc96, spec->oscCornerLimit)
-                   - osc_corner(phase - 0.5, inc96, spec->oscCornerLimit);
+            return osc_triangle(phase, 0.5) + osc_corner(trough, inc96, spec->oscCornerQuotient)
+                   - osc_corner(phase - 0.5, inc96, spec->oscCornerQuotient);
         }
         case eOscWaveSaw:
         {
-            return osc_rising_saw(phase, edge);
+            return osc_basic_saw(phase, inc96);
         }
         case eOscWaveSquare:
         {
-            return osc_offset_pulse(phase, edge, fmin(fmax(shape, SHAPE_WORD_MIN), 1.0));    // §6.7
+            return osc_offset_pulse(phase, inc96, fmin(fmax(shape, SHAPE_WORD_MIN), 1.0));    // §6.7
         }
         case eOscWaveDualSaw:
         {
             // §6.7 - a negative shape wraps, as OscShpB's DblSaw: -y sounds as +y
             double offset = 0.5 * fmin(fmax(shape, -1.0), 1.0);
 
-            return osc_rising_saw(phase, edge) + osc_rising_saw(fmod(phase + 1.0 + offset, 1.0), edge);
+            return osc_basic_saw(phase, inc96) + osc_basic_saw(fmod(phase + 1.0 + offset, 1.0), inc96);
         }
         case eOscWaveDual:
         {
@@ -11649,6 +12082,11 @@ static double osc_waveform(SE_ARG, uint32_t voice, uint32_t node, const tEngineN
     }
 }
 
+// §6.4a - drawn a sample at a time at the instrument's own rate
+static bool osc_at_instrument_rate(const tEngineNode * spec) {
+    return (spec->kind == eNodeOsc) || (spec->kind == eNodeOscShp);
+}
+
 static double osc_frequency_hz(const tEngineNode * spec, double voicePitch, double pitchDirect, double pitchVar) {
     double pitch = spec->basePitch;
 
@@ -11658,9 +12096,11 @@ static double osc_frequency_hz(const tEngineNode * spec, double voicePitch, doub
         pitch = voicePitch + (spec->basePitch - OSCB_TUNE_UNITY);
     }
 
-    // notes §153
+    // §6.4, notes §153 - the inputs alone are limited and stepped, the key and Tune added after
     if ((pitchDirect != 0.0) || ((spec->modAmount > 0.0) && (pitchVar != 0.0))) {
-        pitch += (pitchDirect + (pitchVar * spec->modAmount)) * PITCH_MOD_SEMITONES;
+        double inputs = fmin(fmax(pitchDirect + (pitchVar * spec->modAmount), -1.0), OSC_WORD_ONE);
+
+        pitch += floor(inputs * PITCH_MOD_SEMITONES * PITCH_INPUT_STEP) / PITCH_INPUT_STEP;
     }
     // exp2, not pow(2, x). Identical result, and this runs once per oscillator per voice per
     // oversampled sample — at fifteen voices that is a few million calls a second.
@@ -11689,9 +12129,10 @@ static double oscillator_step(SE_ARG, uint32_t voice, uint32_t node, const tEngi
 
     frequency = osc_frequency_hz(spec, voicePitch, pitchDirect, pitchVar);
 
-    // notes §155
-    if (frequency > (gSampleRate * 0.5)) {
-        return 0.0;
+    if (osc_at_instrument_rate(spec) == true) {
+        frequency = fmin(frequency, OSC_INSTRUMENT_RATE * 0.5); // §6.4a
+    } else if (frequency > (gSampleRate * 0.5)) {
+        return 0.0;                                             // notes §155
     }
 
     if (fmIn != 0.0) {
@@ -11700,7 +12141,7 @@ static double oscillator_step(SE_ARG, uint32_t voice, uint32_t node, const tEngi
     double   inc96     = fabs(frequency) / OSC_INSTRUMENT_RATE;
 
     // §6.3 - the basic waves are drawn for a 96 kHz sample and need no oversampling of their own
-    if ((spec->kind == eNodeOsc) || (spec->kind == eNodeOscShp)) {
+    if (osc_at_instrument_rate(spec) == true) {
         dt  = frequency / gSampleRate;
         double phase = advance_phase(&gPhase[voice][node], dt);
 
@@ -12336,11 +12777,57 @@ static inline bool node_metered(tNodeKind kind) {
     }
 }
 
+// §1.1 - one poll of a meter: the follower, its value and the one-second holds
+static uint32_t meter_poll(double * follower, double * latch, uint32_t * held, uint32_t * clipPolls, uint32_t * topPolls) {
+    uint32_t holdPolls = (uint32_t)lround(METER_HOLD_SECONDS / METER_POLL_SECONDS);
+    double   env       = fmax(*follower * (15.0 / 16.0), *latch);
+    uint32_t level     = 0u;
+
+    *latch    = 0.0;
+    *follower = (env < METER_FLOOR) ? 0.0 : env;   // notes §191 - no denormals
+
+    // §1.1 - an octave a step to 7, then 9 and 11; 12 is the word saturated
+    if (env >= METER_FULL) {
+        level = 12u;
+    } else if (env > 2.0) {
+        level = 11u;
+    } else if (env > 1.0) {
+        level = 9u;
+    } else {
+        for (double edge = METER_FLOOR; (env > edge) && (level < 7u); edge *= 2.0) {
+            level++;
+        }
+    }
+
+    if (level == 12u) {
+        *held     |= METER_HELD_CLIP;
+        *clipPolls = holdPolls;
+    } else if ((level == 11u) && (*held != METER_HELD_CLIP)) {
+        *held    |= METER_HELD_TOP;
+        *topPolls = holdPolls;
+    }
+
+    if (*clipPolls > 0u) {
+        (*clipPolls)--;
+    } else {
+        *held &= ~METER_HELD_CLIP;
+    }
+
+    if (*topPolls > 0u) {
+        (*topPolls)--;
+    } else {
+        *held &= ~METER_HELD_TOP;
+    }
+    level |= ((*held & METER_HELD_CLIP) != 0u) ? 0x40u : 0u;   // the instrument's clip bit
+    level |= ((*held & METER_HELD_TOP) != 0u) ? 0x20u : 0u;    // and its top-of-scale hold
+    return level;
+}
+
 static void meter_node(SE_ARG, const tEngineNode * spec, uint32_t n, double left, double right) {
     // BOTH LEGS, because a stereo module draws two meters and feeding only the left would
     // leave the right showing whatever the instrument last sent - which is worse than
     // showing nothing, because it looks live and is not.
-    const double legs[2]   = {left, right};
+    const double legs[2] = {left, right};
 
     for (uint32_t leg = 0u; leg < 2u; leg++) {
         gMeterLatch[n][leg] = fmax(gMeterLatch[n][leg], fabs(legs[leg]));
@@ -12352,55 +12839,72 @@ static void meter_node(SE_ARG, const tEngineNode * spec, uint32_t n, double left
     }
     gMeterPollLeft[n] = (uint32_t)lround(METER_POLL_SECONDS * gSampleRate);
 
-    uint32_t     packed    = METER_WRITTEN;
-    uint32_t     holdPolls = (uint32_t)lround(METER_HOLD_SECONDS / METER_POLL_SECONDS);
+    uint32_t     packed  = METER_WRITTEN;
 
     for (uint32_t leg = 0u; leg < 2u; leg++) {
-        double   env   = fmax(gMeterEnv[n][leg] * (15.0 / 16.0), gMeterLatch[n][leg]);
-        uint32_t level = 0u;
+        uint32_t level = meter_poll(&gMeterEnv[n][leg], &gMeterLatch[n][leg], &gMeterHeld[n][leg],
+                                    &gMeterClipPolls[n][leg], &gMeterTopPolls[n][leg]);
 
-        gMeterLatch[n][leg] = 0.0;
-        gMeterEnv[n][leg]   = (env < METER_FLOOR) ? 0.0 : env;   // notes §191 - no denormals
-
-        // §1.1 - an octave a step to 7, then 9 and 11; 12 is the word saturated
-        if (env >= METER_FULL) {
-            level = 12u;
-        } else if (env > 2.0) {
-            level = 11u;
-        } else if (env > 1.0) {
-            level = 9u;
-        } else {
-            for (double edge = METER_FLOOR; (env > edge) && (level < 7u); edge *= 2.0) {
-                level++;
-            }
-        }
-
-        if (level == 12u) {
-            gMeterHeld[n][leg]     |= METER_HELD_CLIP;
-            gMeterClipPolls[n][leg] = holdPolls;
-        } else if ((level == 11u) && (gMeterHeld[n][leg] != METER_HELD_CLIP)) {
-            gMeterHeld[n][leg]    |= METER_HELD_TOP;
-            gMeterTopPolls[n][leg] = holdPolls;
-        }
-
-        if (gMeterClipPolls[n][leg] > 0u) {
-            gMeterClipPolls[n][leg]--;
-        } else {
-            gMeterHeld[n][leg] &= ~METER_HELD_CLIP;
-        }
-
-        if (gMeterTopPolls[n][leg] > 0u) {
-            gMeterTopPolls[n][leg]--;
-        } else {
-            gMeterHeld[n][leg] &= ~METER_HELD_TOP;
-        }
-        level  |= ((gMeterHeld[n][leg] & METER_HELD_CLIP) != 0u) ? 0x40u : 0u;   // the instrument's clip bit
-        level  |= ((gMeterHeld[n][leg] & METER_HELD_TOP) != 0u) ? 0x20u : 0u;    // and its top-of-scale hold
         packed |= (level << (leg * METER_LEG_SHIFT));
     }
 
     if (atomic_exchange_explicit(&gModuleMeter[spec->location][spec->moduleIndex],
                                  packed, memory_order_relaxed) != packed) {
+        atomic_store_explicit(&gMetersDirty, true, memory_order_relaxed);
+    }
+}
+
+// notes §237 - one node's outputs as they stand at this sample
+static inline void signal_latch(SE_ARG, const tEngineNode * spec, uint32_t n, const double * out, double level) {
+    uint32_t legs = node_output_legs(spec->kind);
+
+    for (uint32_t leg = 0u; leg < legs; leg++) {
+        gSignalMeter[n][leg].latch = fmax(gSignalMeter[n][leg].latch, fabs(out[leg] * level));
+    }
+}
+
+static void signal_publish(SE_ARG, const tSoundEngineParams * p, bool postMix) {
+    if (gSignalPollLeft[postMix ? 1 : 0] > 0u) {
+        gSignalPollLeft[postMix ? 1 : 0]--;
+        return;
+    }
+    gSignalPollLeft[postMix ? 1 : 0] = (uint32_t)lround(METER_POLL_SECONDS * gSampleRate);
+
+    bool changed = false;
+
+    for (uint32_t n = 0u; n < p->nodeCount; n++) {
+        const tEngineNode * spec  = &p->node[n];
+
+        if (spec->postMix != postMix) {
+            continue;
+        }
+        uint32_t            legs  = node_output_legs(spec->kind);
+        uint32_t            value = 0u;
+
+        // a module with two legs shows its second on every output after the first, as srcLeg reads them (§9.3)
+        for (uint32_t out = 0u; out < NODE_OUTPUTS; out++) {
+            if (out < legs) {
+                tSignalMeter * m = &gSignalMeter[n][out];
+
+                value = METER_WRITTEN | meter_poll(&m->env, &m->latch, &m->held, &m->clipPolls, &m->topPolls);
+            }
+
+            if (atomic_exchange_explicit(&gOutputMeter[spec->location][spec->moduleIndex][out],
+                                         (uint16_t)value, memory_order_relaxed) != value) {
+                changed = true;
+            }
+        }
+    }
+
+    // the last poll before stopping asks for a frame, whose rings ask again if they are still on screen
+    uint32_t asked = atomic_load_explicit(&gSignalAsked, memory_order_relaxed);
+
+    if ((postMix == false) && (asked > 0u)) {
+        (void)atomic_compare_exchange_strong(&gSignalAsked, &asked, asked - 1u);
+        changed = changed || (asked == 1u);
+    }
+
+    if (changed) {
         atomic_store_explicit(&gMetersDirty, true, memory_order_relaxed);
     }
 }
@@ -12630,7 +13134,6 @@ static bool gate_result(uint32_t type, bool a, bool b) {
 
 #define LOGIC_PREV_CLOCK    (1u)
 #define LOGIC_PREV_DATA     (2u)
-#define LOGIC_PREV_ARMED    (4u)   // §38.4 - ClkDiv: a Rst edge seen, waiting for the next Clk edge
 
 static int32_t saturate_word(int64_t x) {
     return (x > 0x7FFFFF) ? 0x7FFFFF : ((x < -0x800000) ? -0x800000 : (int32_t)x);
@@ -13097,6 +13600,7 @@ static void multi_tap_step(SE_ARG, const tEngineNode * spec, double input, const
         }
     }
     gDelayWrite[l] = (write + 1u) % DELAY_LINE_SAMPLES;
+    gDelayUsed[l]  = true;
 }
 
 // notes §197 - the FX area's line is shared; the Voice area's is one per voice (the first two lines)
@@ -14175,10 +14679,28 @@ static uint32_t gInPosFxBank[SOUND_ENGINE_MAX_ENGINES];
 static float    gBusOutBank[SOUND_ENGINE_MAX_ENGINES][BUS_CHANNELS][IN_BLOCK_SAMPLES];
 static uint32_t gBusOutLenBank[SOUND_ENGINE_MAX_ENGINES];      // samples written this block; 0 when it wrote none
 
-// notes §222 - the other slots of this G2 on one bus channel, at this graph sample
-static double bus_from_other_slots(SE_ARG, uint32_t channel, uint32_t at) {
+// notes §222a - a voice hears the FX area through a bus, so the two stages must take turns each sample
+static bool bus_loops_to_voices(const tSoundEngineParams * p) {
+    bool writes = false;
+    bool reads  = false;
+
+    for (int32_t t = -1; (p->tap >= 0) && (t < (int32_t)p->extraTapCount); t++) {
+        const tEngineNode * out = &p->node[(t < 0) ? p->tap : p->extraTap[t]];
+
+        writes = writes || ((out->location == (uint32_t)locationFx) && (out->outDest >= BUS_PAIR_FIRST));
+    }
+
+    for (uint32_t n = 0; (writes == true) && (n < p->nodeCount); n++) {
+        reads = reads || ((p->node[n].busIn != 0u) && (p->node[n].postMix == false));
+    }
+
+    return reads;
+}
+
+// notes §222, §222a - the other slots of this G2 on one bus channel at this graph sample, and our own FX area
+static double bus_from_elsewhere(SE_ARG, uint32_t channel, uint32_t at) {
     uint32_t first = (tEngineIdx / MAX_SLOTS) * MAX_SLOTS;
-    double   sum   = 0.0;
+    double   sum   = gBusOwnFx[channel];
 
     for (uint32_t e = first; e < (first + MAX_SLOTS); e++) {
         if ((e != tEngineIdx) && (at < gBusOutLenBank[e])) {
@@ -14563,7 +15085,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
             if (ops == NULL) {
                 ops = &paramsIn->dxOp[spec->dxBase];
             }
-            value[n][0] = (spec->active == true) ? dx_step(tEngineIdx, voice, n, spec, ops, voicePitch, value) : 0.0;
+            value[n][0] = (spec->active == true) ? dx_step(tEngineIdx, voice, n, paramsIn, spec, ops, voicePitch, value) : 0.0;
             value[n][1] = value[n][0];
             break;
         }
@@ -15312,40 +15834,29 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
         }
         case eNodeClkDiv:
         {
-            // §38.4 - divide by 1..128. Gated passes every nth pulse with its shape unaltered;
-            // Toggled flips on every nth EDGE, so an odd divider halves the frequency again.
-            bool    clock   = logic_high(a);
-            bool    reset   = logic_high(signal_in(spec, value, 1));
-            uint8_t prev    = gLogicPrev[voice][n];
-            bool    wasHigh = ((prev & LOGIC_PREV_CLOCK) != 0u);
-            bool    rise    = (clock == true) && (wasHigh == false);
-            bool    fall    = (clock == false) && (wasHigh == true);
-            bool    armed   = ((prev & LOGIC_PREV_ARMED) != 0u) || ((reset == true) && ((prev & LOGIC_PREV_DATA) == 0u));
+            // §38.4 - divide by 1..128, as the instrument counts: Gated passes the first pulse of every n; Toggled
+            // counts both edges round 2n and is high over the first n, so it rests high
+            bool       clock = logic_high(a);
+            bool       reset = logic_high(signal_in(spec, value, 1));
+            uint8_t    prev  = gLogicPrev[voice][n];
+            bool       rise  = (clock == true) && ((prev & LOGIC_PREV_CLOCK) == 0u);
+            bool       fall  = (clock == false) && ((prev & LOGIC_PREV_CLOCK) != 0u);
+            bool       clear = (reset == true) && ((prev & LOGIC_PREV_DATA) == 0u);
+            uint32_t * count = &gLogicCount[voice][n];
+            bool       high  = false;
 
-            // §38.4 - a Rst EDGE arms the reset and the next rising Clk edge carries it out; a Rst held
-            // high (14 pattern seq's ClkActive) resets once, not on every pulse
-            if ((armed == true) && (rise == true)) {
-                gLogicCount[voice][n] = 0u;
-                gLogicState[voice][n] = false;
-                armed                 = false;
-            } else if (spec->logicToggled == true) {
-                if ((rise == true) || (fall == true)) {
-                    gLogicCount[voice][n]++;
-
-                    if (gLogicCount[voice][n] >= spec->divider) {
-                        gLogicCount[voice][n] = 0u;
-                        gLogicState[voice][n] = (gLogicState[voice][n] == false);
-                    }
-                }
-            } else if (rise == true) {
-                gLogicCount[voice][n] = (gLogicCount[voice][n] + 1u) % spec->divider;
+            if (spec->logicToggled == true) {
+                // a Rst edge leaves it one edge short of the top: low now, high at the next edge
+                *count = (clear == true) ? ((2u * spec->divider) - 1u) : (*count + (((rise == true) || (fall == true)) ? 1u : 0u));
+                *count = (*count >= (2u * spec->divider)) ? 0u : *count;
+                high   = (*count < spec->divider);
+            } else {
+                *count = ((clear == true) ? 0u : *count) + ((rise == true) ? 1u : 0u);
+                high   = (clock == true) && ((*count == 1u) || (spec->divider == 1u));
+                *count = (*count >= spec->divider) ? 0u : *count;
             }
-            gLogicPrev[voice][n] = (uint8_t)((clock ? LOGIC_PREV_CLOCK : 0u) | (reset ? LOGIC_PREV_DATA : 0u) | (armed ? LOGIC_PREV_ARMED : 0u));
-
-            // Gated passes the clock itself while the count is on the chosen pulse.
-            value[n][0]          = (spec->logicToggled == true)
-                          ? logic_level(gLogicState[voice][n])
-                          : logic_level((gLogicCount[voice][n] == 0u) && (clock == true));
+            gLogicPrev[voice][n] = (uint8_t)((clock ? LOGIC_PREV_CLOCK : 0u) | (reset ? LOGIC_PREV_DATA : 0u));
+            value[n][0]          = logic_level(high);
             break;
         }
         case eNodePulse:
@@ -15576,8 +16087,8 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
                 uint32_t at = (spec->postMix == true) ? gInPosFx : gInPosVoice;
                 uint32_t ch = ((spec->busIn & 2u) != 0u) ? 2u : 0u;
 
-                left  += bus_from_other_slots(tEngineIdx, ch, at);
-                right += bus_from_other_slots(tEngineIdx, ch + 1u, at);
+                left  += bus_from_elsewhere(tEngineIdx, ch, at);
+                right += bus_from_elsewhere(tEngineIdx, ch + 1u, at);
             }
             value[n][0] = (spec->active == true) ? (left * gain) : 0.0;
             value[n][1] = (spec->active == true) ? (right * gain) : 0.0;
@@ -15597,7 +16108,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
 
             // notes §222 - and both buses from the other slots
             for (uint32_t k = 0; (spec->busIn != 0u) && (k < 4u); k++) {
-                sum[k] += bus_from_other_slots(tEngineIdx, k, (spec->postMix == true) ? gInPosFx : gInPosVoice);
+                sum[k] += bus_from_elsewhere(tEngineIdx, k, (spec->postMix == true) ? gInPosFx : gInPosVoice);
             }
 
             for (uint32_t k = 0; k < 4u; k++) {
@@ -15932,12 +16443,12 @@ static void device_filters_tick(SE_ARG) {
 }
 
 static void stage_voices(SE_ARG, const tSoundEngineParams * p, const tStageCtx * ctx, double value[][NODE_OUTPUTS], tSmoothWhich smooth) {
-    uint32_t n          = 0;
-    double   voiceSum[MAX_ENGINE_NODES][NODE_OUTPUTS];           // notes §221 - [k][0] per planned pair, unless unplanned
-    double   meterValue[MAX_ENGINE_NODES][2];                    // the metered voice's own output - notes §191
-    bool     ctlTick    = ctl_tick(tEngineIdx, &gCtlPhaseVoice); // notes §203
+    uint32_t n            = 0;
+    double   voiceSum[MAX_ENGINE_NODES][NODE_OUTPUTS];             // notes §221 - [k][0] per planned pair, unless unplanned
+    double   meterValue[MAX_ENGINE_NODES][2];                      // the metered voice's own output - notes §191
+    bool     ctlTick      = ctl_tick(tEngineIdx, &gCtlPhaseVoice); // notes §203
 
-    device_filters_tick(tEngineIdx);                             // §70.13a - once a sample, before any voice reads them
+    device_filters_tick(tEngineIdx);                               // §70.13a - once a sample, before any voice reads them
 
     // One event per sample. A chord's worth of note-ons arriving together therefore lands over
     // consecutive samples rather than all but the last being thrown away, and every note takes
@@ -15947,7 +16458,7 @@ static void stage_voices(SE_ARG, const tSoundEngineParams * p, const tStageCtx *
     (void)take_next_note_event(tEngineIdx, p);
 
     // notes §176
-    double   vibrato    = 0.0;
+    double   vibrato      = 0.0;
 
     if (p->vibratoSource != eVibratoOff) {
         uint32_t group = (p->vibratoSource == eVibratoWheel)
@@ -15961,7 +16472,7 @@ static void stage_voices(SE_ARG, const tSoundEngineParams * p, const tStageCtx *
         }
         vibrato        = (sin(gVibratoPhase * 2.0 * M_PI) * depth * p->vibratoCents) / 100.0;
     }
-    double   bend       = ((double)atomic_load(&gBendMilli) / 1000.0) * p->bendSemitones;
+    double   bend         = ((double)atomic_load(&gBendMilli) / 1000.0) * p->bendSemitones;
 
     stage_smooth(tEngineIdx, p, ctx->rampSamples, smooth);
 
@@ -15975,9 +16486,9 @@ static void stage_voices(SE_ARG, const tSoundEngineParams * p, const tStageCtx *
     memset(meterValue, 0, (size_t)p->nodeCount * sizeof(meterValue[0]));
 
     // notes §191 - the newest voice whose key is still down, else the newest of all
-    uint32_t meterVoice = 0;
-    bool     meterGated = false;
-    uint64_t meterAge   = 0;
+    uint32_t meterVoice   = 0;
+    bool     meterGated   = false;
+    uint64_t meterAge     = 0;
 
     for (uint32_t v = 0; v < p->voiceCount; v++) {
         bool gated = gVoice[v].gate;
@@ -15990,7 +16501,8 @@ static void stage_voices(SE_ARG, const tSoundEngineParams * p, const tStageCtx *
         }
     }
 
-    gMeterVoice = meterVoice;        // the lamps follow the same voice
+    gMeterVoice = meterVoice;                                                                  // the lamps follow the same voice
+    bool     signalMeters = (atomic_load_explicit(&gSignalAsked, memory_order_relaxed) != 0u); // notes §237
 
     // notes §178
     for (uint32_t v = 0; v < p->voiceCount; v++) {
@@ -16109,6 +16621,10 @@ static void stage_voices(SE_ARG, const tSoundEngineParams * p, const tStageCtx *
                 if (p->node[n].postMix == false) {
                     meterValue[n][0] = value[n][0] * level;
                     meterValue[n][1] = value[n][1] * level;
+
+                    if (signalMeters) {
+                        signal_latch(tEngineIdx, &p->node[n], n, value[n], level);
+                    }
                 }
             }
         }
@@ -16166,6 +16682,9 @@ static void stage_voices(SE_ARG, const tSoundEngineParams * p, const tStageCtx *
         }
     }
 
+    if (signalMeters) {
+        signal_publish(tEngineIdx, p, false);
+    }
     gInPosVoice++;   // §37
 }
 
@@ -16179,7 +16698,9 @@ static void stage_fx(SE_ARG, const tSoundEngineParams * p, double value[][NODE_O
         memcpy(gFxRow, rows, sizeof(gFxRow));
         merge_last_nodes(p);
     }
-    sEvalVoice = 0;                                                                  // notes §221
+    sEvalVoice = 0;                                                                                                 // notes §221
+
+    bool     signalMeters                      = (atomic_load_explicit(&gSignalAsked, memory_order_relaxed) != 0u); // notes §237
 
     // notes §183
     for (n = 0; n < p->nodeCount; n++) {
@@ -16197,8 +16718,15 @@ static void stage_fx(SE_ARG, const tSoundEngineParams * p, double value[][NODE_O
         } else {
             memcpy(value[n], gCtlHold[0][n], sizeof(value[n]));
         }
+
+        if (signalMeters) {
+            signal_latch(tEngineIdx, &p->node[n], n, value[n], 1.0);
+        }
     }
 
+    if (signalMeters) {
+        signal_publish(tEngineIdx, p, true);
+    }
     // notes §217 - the pairs to run the output stage for: the G2's two, and the engine's own up to the last in use
     uint32_t pairs = 2u;
 
@@ -16221,7 +16749,8 @@ static void stage_fx(SE_ARG, const tSoundEngineParams * p, double value[][NODE_O
     }
     gOutPairsLive = pairs;
 
-    double bus[BUS_PAIRS][2] = {{0.0}};     // notes §222 - raw, before the output stage
+    double bus[BUS_PAIRS][2]   = {{0.0}};     // notes §222 - raw, before the output stage
+    double ownFx[BUS_CHANNELS] = {0.0};       // notes §222a
 
     // Tapping a module means listening to its main output; for an envelope used as an amp that is its shaped
     // audio rather than the envelope signal. See tap_pair(). notes §184 - every Out module after the first too.
@@ -16241,11 +16770,20 @@ static void stage_fx(SE_ARG, const tSoundEngineParams * p, double value[][NODE_O
             if (q >= BUS_PAIR_FIRST) {
                 bus[q - BUS_PAIR_FIRST][0] += l;
                 bus[q - BUS_PAIR_FIRST][1] += r;
+
+                if (p->node[node].location == (uint32_t)locationFx) {
+                    ownFx[2u * (q - BUS_PAIR_FIRST)]        += l;
+                    ownFx[(2u * (q - BUS_PAIR_FIRST)) + 1u] += r;
+                }
             } else {
                 sample[q][0] += l;
                 sample[q][1] += r;
             }
         }
+    }
+
+    for (uint32_t c = 0; c < BUS_CHANNELS; c++) {
+        gBusOwnFx[c] = fmin(fmax(ownFx[c], -DSP_FULL_SCALE), DSP_FULL_SCALE);
     }
 
     if (gInPosFx < IN_BLOCK_SAMPLES) {
@@ -16492,7 +17030,7 @@ typedef struct {
 } tSplit;
 
 static tSplit           gSplitBank[SOUND_ENGINE_MAX_ENGINES];
-#define gSplit        (gSplitBank[SE])
+#define gSplit    (gSplitBank[SE])
 
 // notes §230 - rendering faster than real time: a new graph's state is cleared in the render, not by the worker
 static _Atomic bool     gOfflineBank[SOUND_ENGINE_MAX_ENGINES];
@@ -16782,10 +17320,14 @@ static bool reset_node_state_off_callback(SE_ARG, uint64_t topology) {
 static void split_worker_ensure(void) {
     SE_LOCAL;
 
-    tSplit *  sp = &gSplit;
-    pthread_t thread;
+    static pthread_mutex_t startMutex = PTHREAD_MUTEX_INITIALIZER;   // notes §233
+    tSplit *               sp         = &gSplit;
+    pthread_t              thread;
+
+    pthread_mutex_lock(&startMutex);
 
     if (sp->started == true) {
+        pthread_mutex_unlock(&startMutex);
         return;
     }
     {
@@ -16804,6 +17346,7 @@ static void split_worker_ensure(void) {
         (void)pthread_detach(thread);
         sp->started = true;
     }
+    pthread_mutex_unlock(&startMutex);
 }
 
 static void set_split_mode_one(uint32_t mode) {
@@ -16971,6 +17514,10 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
     if (pp->storedNoteSeq != gStoredNoteSeen) {
         gStoredNoteSeen = pp->storedNoteSeq;
 
+        for (uint32_t v = 0; v < MAX_VOICES; v++) {
+            gVoice[v].played = false;   // §14.2a
+        }
+
         if (pp->storedNote >= 0) {
             gLastKey = pp->storedNote;
         }
@@ -17033,7 +17580,7 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
     // silence — which would look exactly like the engine being broken. One voice is the safe reading
     // of "not told yet", and it is what the engine did before it could count.
     if ((pp->voiceCount < 1) || (pp->voiceCount > MAX_VOICES)) {
-        params            = *pp;
+        params_copy(&params, pp);
         params.voiceCount = (params.voiceCount < 1) ? 1 : MAX_VOICES;
         pp                = &params;
     }
@@ -17123,7 +17670,7 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
 
         memcpy(oldNode, sp->pairNode, sizeof(oldNode));
         memcpy(oldLeg, sp->pairLeg, sizeof(oldLeg));
-        split = (split_plan(pp, sp) == true) && ((splitMode == eSplitInline) || (sp->started == true));
+        split = (bus_loops_to_voices(pp) == false) && (split_plan(pp, sp) == true) && ((splitMode == eSplitInline) || (sp->started == true));
 
         bool     samePairs = (oldCount == sp->pairCount)
                              && (memcmp(oldNode, sp->pairNode, sizeof(oldNode)) == 0) && (memcmp(oldLeg, sp->pairLeg, sizeof(oldLeg)) == 0);
@@ -17495,6 +18042,10 @@ static void engine_reset_state(void) {
     memset(&gMeterHeld, 0, sizeof(gMeterHeld));
     memset(&gMeterClipPolls, 0, sizeof(gMeterClipPolls));
     memset(&gMeterTopPolls, 0, sizeof(gMeterTopPolls));
+    memset(&gSignalMeter, 0, sizeof(gSignalMeter));
+    memset(&gSignalPollLeft, 0, sizeof(gSignalPollLeft));
+    memset(&gSignalAsked, 0, sizeof(gSignalAsked));
+    memset((void *)&gOutputMeter, 0, sizeof(gOutputMeter));
     memset(&gOutputGainMilli, 0, sizeof(gOutputGainMilli));
     memset(&gBendMilli, 0, sizeof(gBendMilli));
     memset(&gPeakMilli, 0, sizeof(gPeakMilli));
@@ -17620,6 +18171,7 @@ bool sound_engine_attach(void) {
 }
 
 #ifdef SYNTHLIB_PLUGIN_BUILD
+
 // notes §230 - a job already handed to the slot's worker names this document: let it finish before the
 // document goes
 static void split_wait_idle_one(void) {
