@@ -49,6 +49,7 @@ extern "C" {
 #include "patchParamsResources.h"
 #include "audioOutput.h"
 #include "midiInput.h"
+#include "voiceBudget.h"
 #include "waveModels.h"
 #include "nordSample.h"
 #include "soundEngine.h"
@@ -112,8 +113,9 @@ static bool drone_always(void) {
     return cached == 1;
 }
 
-static bool free_voice_runs(uint32_t v, bool chainHasEnvelope, bool droneMode) {
-    return (v == 0) && (engine_no_free_run() == false) && ((droneMode == true) || (chainHasEnvelope == false));
+// notes §238 - every voice the G2 would assign runs at rest, where the patch can sound there; elsewhere voice 0 alone
+static bool free_voice_runs(uint32_t v, uint32_t restVoices, bool chainHasEnvelope, bool droneMode) {
+    return (v < restVoices) && (engine_no_free_run() == false) && ((droneMode == true) || (chainHasEnvelope == false));
 }
 
 bool engine_filter_legacy(void) {
@@ -441,25 +443,26 @@ static const tMixSpec * mix_spec(tModuleType type) {
 
 // §31-§36 - the routing, level and keyboard modules 01 Mini Emulator needs. Parameter order is the
 // module tables' own, which param-validation.md has against the G2.
-#define LEVCONV_PARAM_OUT         (0)    // posStrMap {Pos, PosInv, Neg, NegInv, Bip, BipInv}
-#define LEVCONV_PARAM_IN          (1)    // levConvStrMap {Bip, Pos, Neg}
+#define LEVCONV_PARAM_OUT         (0)       // posStrMap {Pos, PosInv, Neg, NegInv, Bip, BipInv}
+#define LEVCONV_PARAM_IN          (1)       // levConvStrMap {Bip, Pos, Neg}
 #define LEVADD_PARAM_VALUE        (0)
-#define LEVADD_PARAM_BIP_UNI      (1)    // bipUniStrMap, 0 is BIPOLAR (§16.1)
-#define SWSEL_PARAM_SELECT        (0)    // Sw2-1 and Sw8-1: which input is through
-#define SWSEL_CTRL_UNITS          (4.0)  // §33 - In 1 is 0 units, In 2 is 4, ... In 8 is 28
-#define UNITS_PER_FULL_SCALE      (64.0) // §16 - a signal of 1.0 in the engine is 64 units on the G2
-#define DSP_FULL_SCALE            (4.0)  // notes §196 - a 24-bit word's range, which every stored value saturates to
-#define MUX8X_SPACING             (9.0)  // §70.11 - units of Ctrl between Mux8-1X's inputs
+#define LEVADD_PARAM_BIP_UNI      (1)       // bipUniStrMap, 0 is BIPOLAR (§16.1)
+#define SWSEL_PARAM_SELECT        (0)       // Sw2-1 and Sw8-1: which input is through
+#define SWSEL_CTRL_UNITS          (4.0)     // §33 - In 1 is 0 units, In 2 is 4, ... In 8 is 28
+#define UNITS_PER_FULL_SCALE      (64.0)    // §16 - a signal of 1.0 in the engine is 64 units on the G2
+#define DSP_FULL_SCALE            (4.0)     // notes §196 - a 24-bit word's range, which every stored value saturates to
+#define MUX8X_SPACING             (9.0)     // §70.11 - units of Ctrl between Mux8-1X's inputs
 #define MUX8X_CTRL_MAX            (63.0)
-#define VALSW_PARAM_VALUE         (0)    // the Ctrl threshold, 0-64 units in whole steps
-#define VALSW_VALUE_TOP           (63)   // the top step reads 64, not 63 (render_paramType1UniPolShort)
-#define VALSW_MATCH_UNITS         (0.5)  // §34 - Ctrl selects On while within half a unit of the value
-#define MONOKEY_PARAM_PRIORITY    (0)    // monoKeyStrMap {Last, Lo, Hi}
+#define VALSW_PARAM_VALUE         (0)       // the Ctrl threshold, 0-64 units in whole steps
+#define VALSW_VALUE_TOP           (63)      // the top step reads 64, not 63 (render_paramType1UniPolShort)
+#define VALSW_MATCH_UNITS         (0.5)     // §34 - Ctrl selects On while within half a unit of the value
+#define MONOKEY_PARAM_PRIORITY    (0)       // monoKeyStrMap {Last, Lo, Hi}
 #define GLIDE_PARAM_TIME          (0)
-#define GLIDE_PARAM_ON            (1)    // offOnStrMap, default On
-#define GLIDE_PARAM_SHAPE         (2)    // logStrMap {Log, Lin}: 0 is Log
+#define GLIDE_PARAM_ON            (1)       // offOnStrMap, default On
+#define GLIDE_PARAM_SHAPE         (2)       // logStrMap {Log, Lin}: 0 is Log
 #define GLIDE_SHAPE_LIN           (1)
-#define GLIDE_LIN_STEP_SCALE      (0.1)  // §36.1 - Lin steps a tenth of the envelope's attack step
+#define GLIDE_UPRATED_HZ          (96000.0) // §36.3
+#define GLIDE_LIN_STEP_SCALE      (0.1)     // §36.1 - Lin steps a tenth of the envelope's attack step
 
 // §38 - the Logic group. A logic input is HIGH above zero, and a logic HIGH output is 64 units,
 // which is LOGIC_HIGH_LEVEL (§16, §30).
@@ -826,19 +829,19 @@ typedef enum {
 } tOscWave;
 
 // §6.3
-#define OSC_INSTRUMENT_RATE    (96000.0)
-#define OSC_SYNC_PHASE         (0.55)      // §6.6 - the sync stage's reset word, -0.9, in the engine's phase
-#define OSC_PM_SYNC_PHASE      (0.05)      // §53 - the same word in OscPM's phase over 0..1
-#define OSC_SYNC_PREV_HIGH     (4u)        // gLogicPrev bit: the Sync input was above zero
-#define OSCPM_SYNC_SLOT        (1)         // §53 - OscPM's inputs: PitchVar, Sync, Phase M, Pitch
-#define OSC_EDGE_SAMPLES       (2.0)
-#define OSC_EDGE_QUOTIENT      (16.0)      // §6.3c - the edge slope's coarse divider
-#define OSC_EDGE_CARRY         (64.0)      // §6.3c - what the divider gains once a step is half a word
-#define OSC_CORNER_QUOTIENT    (8.0)       // §6.3c - the triangle's, on OscC, OscD and OscPM
-#define PITCH_INPUT_STEP       (128.0)     // §6.4 - the Pitch inputs work in steps of 1/128 semitone
+#define OSC_INSTRUMENT_RATE     (96000.0)
+#define OSC_PM_SYNC_SINE        (0.75)     // §6.6 - OscPM's Sine restarts at its rising zero
+#define OSC_PM_SYNC_TRIANGLE    (0.25)     // §6.6 - and its Tri at its falling one
+#define OSC_SYNC_PREV_HIGH      (4u)       // gLogicPrev bit: the Sync input was above zero
+#define OSCPM_SYNC_SLOT         (1)        // §53 - OscPM's inputs: PitchVar, Sync, Phase M, Pitch
+#define OSC_EDGE_SAMPLES        (2.0)
+#define OSC_EDGE_QUOTIENT       (16.0)     // §6.3c - the edge slope's coarse divider
+#define OSC_EDGE_CARRY          (64.0)     // §6.3c - what the divider gains once a step is half a word
+#define OSC_CORNER_QUOTIENT     (8.0)      // §6.3c - the triangle's, on OscC, OscD and OscPM
+#define PITCH_INPUT_STEP        (128.0)    // §6.4 - the Pitch inputs work in steps of 1/128 semitone
 
 // notes §16
-#define OSCB_TUNE_UNITY        (64.0)
+#define OSCB_TUNE_UNITY         (64.0)
 // §6.8 - linear FM: Lin adds 2 x amount x input words a sample (a unit is 1/4 of a word, a word is
 // 48 kHz of increment); Trk 64 x amount x input x the key increment, and the Pitch stage makes the
 // oscillator's increment 32 x Coarse x Fine words of it, 0x1c20d/2^23 and 1/2 at unity
@@ -1242,6 +1245,7 @@ typedef struct {
     uint32_t        inputCount;     // §33 - how many inputs that switch has (2 or 8)
     double          glideCoeff;     // §36 - per ENVELOPE TICK: Log's one-pole k, or Lin's step
     bool            glideLin;       // §36 - logStrMap {Log, Lin}: 0 is Log
+    bool            glideFast;      // §36.3 - up-rated: it steps at 96 kHz, not 24
 
     uint32_t        dxBase;         // §14 - where this router's six Operators sit in dxOp[]
     uint32_t        dxAlgorithm;    // 0..31
@@ -1369,6 +1373,7 @@ typedef struct {
     uint32_t      dxOpCount;
     double        slotGain;                    // §63 - the patch's own Volume and its on switch
     bool          restLive;                    // notes §206 - something can reach an Out with no key held
+    uint32_t      restVoices;                  // notes §238 - how many voices run with no key held
     uint32_t      backCount;                   // notes §192 - loop-closing legs, each a slot in gBackValue
     tSeqConfig    seq[MAX_SEQ_LINES];          // §58 - each sequencer's step table and the words its switches set
     tClkGenConfig clkGen[MAX_CLKGEN_LINES];    // §59
@@ -1579,8 +1584,8 @@ static _Atomic bool         gHasChainBank[SOUND_ENGINE_MAX_ENGINES];   // notes 
 #define gHasChain      (gHasChainBank[SE])
 static _Atomic bool         gReadsBusBank[SOUND_ENGINE_MAX_ENGINES];   // notes §222 - a 2-In or 4-In from Bus: render after the rest
 #define gReadsBus      (gReadsBusBank[SE])
-static _Atomic bool         gVoice0FreeBank[SOUND_ENGINE_MAX_ENGINES]; // voice 0 running with no key (drone), for the count
-#define gVoice0Free    (gVoice0FreeBank[SE])
+static _Atomic uint32_t     gVoicesFreeBank[SOUND_ENGINE_MAX_ENGINES]; // voices running with no key (drone), for the count
+#define gVoicesFree    (gVoicesFreeBank[SE])
 
 // Morph positions, 0..1, one per group. Written by the MIDI thread as controllers move, read by the
 // UI thread when it builds a snapshot. Plain atomics: each is independent and a torn read is not
@@ -1662,7 +1667,7 @@ static _Atomic bool         gStickMorphReadBank[SOUND_ENGINE_MAX_ENGINES];   // 
 // notes §20 - a released voice that is still sounding goes on until it is stolen, as on the instrument.
 static _Atomic bool         gDroneModeBank[SOUND_ENGINE_MAX_ENGINES]       = {[(0) ... SOUND_ENGINE_MAX_ENGINES - 1] = true};
 #define gDroneMode    (gDroneModeBank[SE])
-static bool                 gDroneSeenBank[SOUND_ENGINE_MAX_ENGINES]       = {[(0) ... SOUND_ENGINE_MAX_ENGINES - 1] = true};        // audio thread only
+static uint32_t             gDroneSeenBank[SOUND_ENGINE_MAX_ENGINES]       = {[(0) ... SOUND_ENGINE_MAX_ENGINES - 1] = 1u};          // voices droning last block; audio thread only
 #define gDroneSeen    (gDroneSeenBank[SE])
 
 // Highest absolute sample the audio thread has produced since this was last read. Purely a
@@ -3965,8 +3970,8 @@ uint32_t sound_engine_voices_sounding(void) {
     }
 
     for (uint32_t v = 0; v < voices; v++) {
-        // a voice playing a note, or voice 0 droning with none - audible either way (notes §206)
-        if ((gVoice[v].sounding == true) || ((v == 0u) && (atomic_load(&gVoice0Free) == true))) {
+        // a voice playing a note, or droning with none - audible either way (notes §206)
+        if ((gVoice[v].sounding == true) || (v < atomic_load(&gVoicesFree))) {
             count++;
         }
     }
@@ -7389,6 +7394,7 @@ static int32_t add_node(tSoundEngineParams * params, tModule * module, uint32_t 
         {
             // §36 - Time off the G2's own displayed table, as the patch glide reads its own.
             node->glideLin   = (module->param[variation][GLIDE_PARAM_SHAPE].value == GLIDE_SHAPE_LIN);
+            node->glideFast  = (module->upRate != 0u);
             node->glideCoeff = glide_tick_coeff(param_value(module, variation, GLIDE_PARAM_TIME),
                                                 node->glideLin);
             node->active     = (module->param[variation][GLIDE_PARAM_ON].value != 0);
@@ -7922,6 +7928,16 @@ static bool node_kind_is_passive(tNodeKind kind) {
     }
 }
 
+static bool gate_result(uint32_t type, bool a, bool b);
+
+// notes §206 - a gate is live at rest if some input it could see there puts its output high
+static bool gate_live(uint32_t type, bool aLive, bool bLive) {
+    return (gate_result(type, false, false) == true)
+           || ((aLive == true) && (gate_result(type, true, false) == true))
+           || ((bLive == true) && (gate_result(type, false, true) == true))
+           || ((aLive == true) && (bLive == true) && (gate_result(type, true, true) == true));
+}
+
 // notes §206 - whether any output of the voice can carry signal with no key held: each node's legs
 // marked live from the sources down, to a fixed point so a loop settles
 static bool rest_live_analysis(const tSoundEngineParams * p) {
@@ -7985,6 +8001,7 @@ static bool rest_live_analysis(const tSoundEngineParams * p) {
                     case eNodeLevAmp:
                     case eNodeModAmt:
                     case eNodeEnvFollow:
+                    case eNodeDlySingle:
                     {
                         now = (spec->inCount > 0u) && in[0];
                         break;
@@ -8003,14 +8020,28 @@ static bool rest_live_analysis(const tSoundEngineParams * p) {
                         now = ((spec->inCount > 0u) && in[0]) || ((oneIn == false) && (spec->inCount > 1u) && in[1]);
                         break;
                     }
-                    // §14 - the Operators' envelopes rest at L4: silent there unless one rests above the bottom
+                    case eNodeGate:
+                    {
+                        uint32_t first = (leg == 0u) ? 0u : 2u;
+
+                        now = (leg < 2u) && gate_live(spec->gateType[leg], (spec->inCount > first) && in[first],
+                                                      (spec->inCount > (first + 1u)) && in[first + 1u]);
+                        break;
+                    }
+                    // §14 - the Operators' envelopes rest at L4: silent there unless a carrier rests above the bottom.
+                    // In a router no jack can start one
                     case eNodeDx:
                     {
                         // §14.7 - on its own only its Gate jack can start it at rest
-                        now = (spec->dxSolo == true) ? ((spec->inCount > eDxJackGate) && in[eDxJackGate]) : anyIn;
+                        now = (spec->dxSolo == true) && (spec->inCount > eDxJackGate) && in[eDxJackGate];
+
+                        const tDxAlgorithm * alg = dx_algorithm(spec->dxAlgorithm);
 
                         for (uint32_t op = 0; (op < DX_OPERATORS) && (now == false); op++) {
-                            now = ((spec->dxBase + op) < p->dxOpCount) && ((uint32_t)p->dxOp[spec->dxBase + op].level[3] > kDxLevelWords[0]);
+                            bool carrier = (spec->dxSolo == true) || (alg->target[op] == 0u) || ((alg->alsoMain & (1u << op)) != 0u);
+
+                            now = (carrier == true) && ((spec->dxBase + op) < p->dxOpCount)
+                                  && ((uint32_t)p->dxOp[spec->dxBase + op].level[3] > kDxLevelWords[0]);
                         }
 
                         break;
@@ -8043,6 +8074,22 @@ static bool rest_live_analysis(const tSoundEngineParams * p) {
 
             if (  ((spec->kind == eNodeOut) || (spec->postMix == true))
                && (live[src][spec->srcLeg[c] % NODE_OUTPUTS] == true)) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+// notes §238 - whether the voices are summed before their Outs, as a delay in the voice area does here: past that
+// point they share one envelope, so a second voice at rest would be let through by the first one's key
+static bool voices_merge_early(const tSoundEngineParams * p) {
+    for (uint32_t n = 0; n < p->nodeCount; n++) {
+        for (uint32_t c = 0; (p->node[n].postMix == true) && (c < p->node[n].inCount); c++) {
+            int32_t src = p->node[n].in[c];
+
+            if ((src >= 0) && ((uint32_t)src < p->nodeCount) && (p->node[src].postMix == false) && (p->node[src].kind != eNodeOut)) {
                 return true;
             }
         }
@@ -8357,7 +8404,12 @@ static void build_snapshot(SE_ARG, tSoundEngineParams * out) {
     stored_voice_notes(&snapshot, engine_slot());
     snapshot.voiceCount    = voice_count_for_patch(engine_slot());
     snapshot.restLive      = rest_live_analysis(&snapshot);
+    snapshot.restVoices    = 1u;
 
+    if ((snapshot.restLive == true) && (snapshot.voiceCount > 1u) && (voices_merge_early(&snapshot) == false)) {
+        snapshot.voiceCount = budget_assigned_voices(engine_slot(), snapshot.voiceCount);   // notes §238
+        snapshot.restVoices = snapshot.voiceCount;
+    }
     params_copy(out, &snapshot);
 }
 
@@ -9788,6 +9840,7 @@ static double keyquant_step(const tEngineNode * spec, double input) {
 // §40 - OscPerc, the reference model: the phase step and the stores are the DSP's, at 96 kHz
 #define PERC_RATE         (96000.0)
 #define PERC_WORD         (0.25)                 // a DSP word is a quarter of the engine's unit
+#define PERC_STRIKE       (0.5)                  // §40.1 - every hit's strength, whatever the Trig's level
 #define PERC_SMOOTH       (8.0)                  // the output low-pass is 8x the resonator's k
 #define PERC_LOW          (0)                    // gLadder slots
 #define PERC_HIGH         (1)
@@ -9799,8 +9852,13 @@ static double perc_clamp(double x) {
     return fmin(1.0 - (1.0 / 8388608.0), fmax(-1.0, x));
 }
 
+// §40.4 - a stored word, rounded down: a hit fades to a few words below zero, never to nothing
+static double perc_store(double x) {
+    return perc_clamp(floor(x * 8388608.0) / 8388608.0);
+}
+
 // §40 - one sample of OscPerc, in DSP words until the end. A Trig edge (up through zero) strikes the
-// resonator at twice the Trig's level and restarts the phase; Punch doubles k until the phase saturates,
+// resonator at one fixed strength and restarts the phase; Punch doubles k until the phase saturates,
 // i.e. for the first half cycle; Click crossfades the resonator's two states.
 static double perc_step(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode * spec, double hz, double trigIn) {
     double * st    = gLadder[voice][node];
@@ -9817,17 +9875,17 @@ static double perc_step(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode
         k *= 2.0;
     }
     st[PERC_PHASE]     = perc_clamp(phase);
-    st[PERC_LOW]       = perc_clamp(st[PERC_LOW] + (k * st[PERC_HIGH]));
+    st[PERC_LOW]       = perc_store(st[PERC_LOW] + (k * st[PERC_HIGH]));
     high               = (st[PERC_HIGH] * decay) - (k * st[PERC_LOW]);
 
     if ((trig > 0.0) && (st[PERC_LAST_TRIG] <= 0.0)) {
-        high           = 2.0 * trig;
+        high           = PERC_STRIKE;
         st[PERC_PHASE] = 0.0;
     }
     st[PERC_LAST_TRIG] = trig;
-    st[PERC_HIGH]      = perc_clamp(high);
+    st[PERC_HIGH]      = perc_store(high);
     smooth             = 1.0 - pow(1.0 - fmin(1.0 - (1.0 / 8388608.0), PERC_SMOOTH * k), scale);
-    st[PERC_OUT]       = perc_clamp(st[PERC_OUT]
+    st[PERC_OUT]       = perc_store(st[PERC_OUT]
                                     + (smooth * (((st[PERC_HIGH] * spec->percClick)
                                                   + (st[PERC_LOW] * (1.0 - spec->percClick))) - st[PERC_OUT])));
     return st[PERC_OUT] / PERC_WORD;
@@ -11164,8 +11222,8 @@ static void freqshift_step(SE_ARG, uint32_t voice, const tEngineNode * spec, dou
 static double osc_corner(double distance, double inc96, double quotient);
 
 static double osc_pm_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec, double hz, double phaseMod, bool sync) {
-    if (sync == true) {    // §6.6 - the accumulator restarts from the sync word, then takes this sample's step
-        gPhase[voice][n] = OSC_PM_SYNC_PHASE;
+    if (sync == true) {    // §6.6 - this sample is read at the restart itself
+        gPhase[voice][n] = (((uint32_t)spec->wave != 0u) ? OSC_PM_SYNC_TRIANGLE : OSC_PM_SYNC_SINE) - (hz / gSampleRate);
     }
     static const double c1 = (double)0x64803500 / 1073741824.0;
     static const double c3 = -(double)0x29159580 / 1073741824.0;
@@ -12122,6 +12180,37 @@ static double osc_fm_hz(const tEngineNode * spec, double frequency, double fmIn)
     return fmin(fmax(deviation, -FM_MAX_DEVIATION_HZ), FM_MAX_DEVIATION_HZ);
 }
 
+// §6.6 - where a Sync restarts each wave, in the engine's phase: a sine or triangle at its middle, a saw
+// at its foot, a pulse on its edge. The steps take that sample's own dt as well.
+static double osc_sync_phase(const tEngineNode * spec, double shape, double dt) {
+    static const double kShapeWave[] = {0.5, 0.5, 0.25, 0.25, 0.5, 0.0, 0.5, 0.0};
+    double              at           = 0.5;
+    bool                step         = true;
+
+    if (spec->kind == eNodeOscShp) {
+        uint32_t wave = (uint32_t)spec->wave & 7u;
+
+        at   = kShapeWave[wave];
+        step = (wave >= 4u);
+
+        if (wave == 6u) {
+            at += 0.5 * fmin(fmax(wave_shape_word(shape), -1.0), 1.0);
+        }
+    } else if (spec->wave == eOscWaveSine) {
+        at   = 0.25;
+        step = false;
+    } else if (spec->wave == eOscWaveTriangle) {
+        at   = 0.75;
+        step = false;
+    } else if (spec->wave == eOscWaveSquare) {
+        at = 0.5 + (0.5 * fmin(fmax(shape, -1.0), 1.0));
+    } else if (spec->wave == eOscWaveDual) {
+        at = 0.0;
+    }
+    at += (step == true) ? fabs(dt) : 0.0;
+    return at - floor(at);
+}
+
 static double oscillator_step(SE_ARG, uint32_t voice, uint32_t node, const tEngineNode * spec, double voicePitch,
                               double pitchDirect, double pitchVar, double shape, bool sync, double fmIn) {
     double   frequency = 0.0;
@@ -12149,8 +12238,13 @@ static double oscillator_step(SE_ARG, uint32_t voice, uint32_t node, const tEngi
         double phase = advance_phase(&gPhase[voice][node], dt);
 
         if (sync == true) {    // §6.6
-            phase               = fmod(OSC_SYNC_PHASE + fabs(dt), 1.0);
+            phase               = osc_sync_phase(spec, shape, dt);
             gPhase[voice][node] = phase;
+
+            if ((spec->kind == eNodeOsc) && (spec->wave == eOscWaveDual)) {    // the sub starts over with it
+                gLadder[voice][node][0] = 0.0;
+                gLadder[voice][node][1] = phase;
+            }
         }
         sum = osc_waveform(tEngineIdx, voice, node, spec, phase, dt, inc96, shape);
     } else {
@@ -12160,7 +12254,7 @@ static double oscillator_step(SE_ARG, uint32_t voice, uint32_t node, const tEngi
             double phase = advance_phase(&gPhase[voice][node], dt);
 
             if ((sync == true) && (step == 0u)) {    // §6.6
-                phase               = fmod(OSC_SYNC_PHASE + fabs(dt), 1.0);
+                phase               = osc_sync_phase(spec, shape, dt);
                 gPhase[voice][node] = phase;
             }
             gOscHistory[voice][node][gOscHistoryPos[voice][node]] = (float)osc_waveform(tEngineIdx, voice, node, spec, phase, dt, inc96, shape);
@@ -13014,12 +13108,10 @@ static double glide_step(SE_ARG, uint32_t voice, uint32_t node, double input, do
         gGlideOut[voice][node] = input;
         return input;
     }
-    // §36.1 - AT THE ENVELOPE TICK RATE, because on the instrument this IS an envelope segment:
-    // its coefficients come from the envelope's own tables. Running it per sample instead would
-    // make the glide follow the engine's rate rather than the instrument's.
-    gGlideTick[voice][node] -= ENV_TICK_HZ / gSampleRate;
+    // §36.3 - at the module's own rate: 24 kHz, or 96 up-rated, whatever the engine's
+    gGlideTick[voice][node] -= ((spec->glideFast == true) ? GLIDE_UPRATED_HZ : ENV_TICK_HZ) / gSampleRate;
 
-    if (gGlideTick[voice][node] <= 0.0) {
+    for (bool due = (gGlideTick[voice][node] <= 0.0); due == true; due = (gGlideTick[voice][node] < 0.0)) {
         gGlideTick[voice][node] += 1.0;
 
         if (spec->glideLin == true) {
@@ -13043,6 +13135,7 @@ static double glide_step(SE_ARG, uint32_t voice, uint32_t node, double input, do
         }
         gGlideOut[voice][node] = current;
     }
+
     return current;
 }
 
@@ -16546,7 +16639,7 @@ static void stage_voices(SE_ARG, const tSoundEngineParams * p, const tStageCtx *
         tVoice * voice     = &gVoice[v];
 
         // notes §179
-        bool     freeVoice = free_voice_runs(v, ctx->chainHasEnvelope, ctx->droneMode);
+        bool     freeVoice = free_voice_runs(v, p->restVoices, ctx->chainHasEnvelope, ctx->droneMode);
         bool     freeRun   = (voice->sounding == false) && (freeVoice == true);
 
         if ((voice->sounding == false) && (freeRun == false)) {
@@ -17515,7 +17608,7 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
     }
     memset(out, 0, (size_t)frameCount * channelCount * sizeof(float));
 
-    atomic_store(&gVoice0Free, false);   // set again below while it really runs
+    atomic_store(&gVoicesFree, 0u);   // set again below while it really runs
 
     if (atomic_load(&gActive) == false) {
         return;
@@ -17640,18 +17733,21 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
     // notes §206 - drone mode runs voice 0 at rest only in a patch that can sound there
     bool droneMode = (atomic_load(&gDroneMode) == true) && ((pp->restLive == true) || (drone_always() == true));
 
-    atomic_store(&gVoice0Free, free_voice_runs(0, chainHasEnvelope, droneMode));
+    atomic_store(&gVoicesFree, free_voice_runs(0, pp->restVoices, chainHasEnvelope, droneMode) ? pp->restVoices : 0u);
 
     // notes §190
-    if (  (droneMode == false) && (gDroneSeen == true)
-       && (free_voice_runs(0, chainHasEnvelope, true) == true) && (free_voice_runs(0, chainHasEnvelope, false) == false)
-       && (gVoice[0].sounding == false)) {
-        gVoice[0].sounding = true;
-        gVoice[0].released = 0;
-        gVoice[0].quiet    = 0;
-        gVoice[0].fade     = 1.0;
+    if (  (droneMode == false) && (gDroneSeen > 0u)
+       && (free_voice_runs(0, 1u, chainHasEnvelope, true) == true) && (free_voice_runs(0, 1u, chainHasEnvelope, false) == false)) {
+        for (uint32_t v = 0; v < gDroneSeen; v++) {
+            if (gVoice[v].sounding == false) {
+                gVoice[v].sounding = true;
+                gVoice[v].released = 0;
+                gVoice[v].quiet    = 0;
+                gVoice[v].fade     = 1.0;
+            }
+        }
     }
-    gDroneSeen = droneMode;
+    gDroneSeen = (droneMode == true) ? pp->restVoices : 0u;
 
     // notes §174
     if (engine_no_free_run() == false) {
@@ -17659,7 +17755,7 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
 
         for (uint32_t v = 0; v < pp->voiceCount; v++) {
             // notes §175
-            bool rendered = (gVoice[v].sounding == true) || (free_voice_runs(v, chainHasEnvelope, droneMode) == true);
+            bool rendered = (gVoice[v].sounding == true) || (free_voice_runs(v, pp->restVoices, chainHasEnvelope, droneMode) == true);
 
             if (rendered == true) {
                 continue;
@@ -18183,7 +18279,7 @@ static void engine_reset_state(void) {
     gEngineVoices       = 1;
     sLastTypeBank[SE]   = UINT32_MAX;  // no layout yet: the first call resets
     gDroneMode          = true;
-    gDroneSeen          = true;
+    gDroneSeen          = 1u;
     gDacEmulation       = true;
 }
 #endif
