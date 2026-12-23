@@ -87,7 +87,12 @@ bool sound_engine_module_meter(uint32_t location, uint32_t moduleIndex, uint32_t
 // back to the value the instrument sent.
 bool sound_engine_module_led(uint32_t location, uint32_t moduleIndex, uint32_t ledIndex, uint32_t * value);
 
-// The level at one of a module's outputs, on the G2's meter scale (0-12, 0x40 a clip in the last second).
+// The level at one of a module's outputs, in SIGNAL_METER_FINE parts of a step: green to full scale, yellow for the
+// 12 dB above it, and SIGNAL_METER_CLIP for a second after a clip.
+#define SIGNAL_METER_FINE      (8u)
+#define SIGNAL_METER_GREEN     (7u)
+#define SIGNAL_METER_YELLOW    (11u)
+#define SIGNAL_METER_CLIP      (0x80u)
 // False when the engine is off or does not play the module. Metered only while it is being asked for.
 bool sound_engine_output_meter(uint32_t location, uint32_t moduleIndex, uint32_t output, uint32_t * value);
 

@@ -1635,13 +1635,13 @@ static uint32_t             gMeterTopPollsBank[SOUND_ENGINE_MAX_ENGINES][MAX_ENG
 #define gMeterTopPolls            (gMeterTopPollsBank[SE])
 // notes §237 - every module output's level, for the rings the editor draws round the sockets: metered
 // only while something is asking, one poll counter each for the voices and for what follows the mix
-#define SIGNAL_METER_ASK_POLLS    (50u)   // two seconds without a reader and it stops
+#define SIGNAL_POLL_SECONDS       (1.0 / 60.0)
+#define SIGNAL_METER_ASK_POLLS    (120u)   // two seconds without a reader and it stops
+#define SIGNAL_HOLD_POLLS         (60u)
 typedef struct {
     double   env;
     double   latch;
-    uint32_t held;                        // METER_HELD_*
-    uint32_t clipPolls;
-    uint32_t topPolls;
+    uint32_t clipPolls;                    // left of the clip hold
 } tSignalMeter;
 static tSignalMeter         gSignalMeterBank[SOUND_ENGINE_MAX_ENGINES][MAX_ENGINE_NODES][NODE_OUTPUTS];
 #define gSignalMeter       (gSignalMeterBank[SE])
@@ -12976,14 +12976,40 @@ static inline void signal_latch(SE_ARG, const tEngineNode * spec, uint32_t n, co
     }
 }
 
+// notes §237 - one poll: falls at the module meters' speed, but reads in SIGNAL_METER_FINE parts of a step
+static uint32_t signal_poll(tSignalMeter * m, double fall) {
+    double env  = fmax(m->env * fall, m->latch);
+    double step = 0.0;
+
+    m->latch = 0.0;
+    m->env   = (env < METER_FLOOR) ? 0.0 : env;
+
+    if (env >= METER_FULL) {
+        m->clipPolls = SIGNAL_HOLD_POLLS;
+    } else if (m->clipPolls > 0u) {
+        m->clipPolls--;
+    }
+
+    if (m->env > 0.0) {
+        step = log2(m->env) + (double)SIGNAL_METER_GREEN;    // a step an octave up to 1.0, two an octave above
+
+        if (step > (double)SIGNAL_METER_GREEN) {
+            step += step - (double)SIGNAL_METER_GREEN;
+        }
+        step = fmin(step, (double)SIGNAL_METER_YELLOW);
+    }
+    return (uint32_t)lround(step * (double)SIGNAL_METER_FINE) | ((m->clipPolls > 0u) ? SIGNAL_METER_CLIP : 0u);
+}
+
 static void signal_publish(SE_ARG, const tSoundEngineParams * p, bool postMix) {
     if (gSignalPollLeft[postMix ? 1 : 0] > 0u) {
         gSignalPollLeft[postMix ? 1 : 0]--;
         return;
     }
-    gSignalPollLeft[postMix ? 1 : 0] = (uint32_t)lround(METER_POLL_SECONDS * gSampleRate);
+    gSignalPollLeft[postMix ? 1 : 0] = (uint32_t)lround(SIGNAL_POLL_SECONDS * gSampleRate);
 
-    bool changed = false;
+    double fall    = pow(15.0 / 16.0, SIGNAL_POLL_SECONDS / METER_POLL_SECONDS);
+    bool   changed = false;
 
     for (uint32_t n = 0u; n < p->nodeCount; n++) {
         const tEngineNode * spec  = &p->node[n];
@@ -12997,9 +13023,7 @@ static void signal_publish(SE_ARG, const tSoundEngineParams * p, bool postMix) {
         // a module with two legs shows its second on every output after the first, as srcLeg reads them (§9.3)
         for (uint32_t out = 0u; out < NODE_OUTPUTS; out++) {
             if (out < legs) {
-                tSignalMeter * m = &gSignalMeter[n][out];
-
-                value = METER_WRITTEN | meter_poll(&m->env, &m->latch, &m->held, &m->clipPolls, &m->topPolls);
+                value = METER_WRITTEN | signal_poll(&gSignalMeter[n][out], fall);
             }
 
             if (atomic_exchange_explicit(&gOutputMeter[spec->location][spec->moduleIndex][out],
