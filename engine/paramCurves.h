@@ -130,9 +130,9 @@ uint32_t flt_nord_tap(uint32_t dbOctValue);
 double flt_nord_gc_gain(double resParam);
 double flt_kbt_amount(uint32_t kbtValue);                                 // Kbt scroll: 0, 0.25, 0.5, 0.75, 1.0
 double lev_amp_gain(double paramValue);                                   // LevAmp multiplier: 0 (silent) .. 4.0x, unity at 64; measured, piecewise
-double constant_level(double paramValue, bool bipolar);                   // a Constant's output, 1.0 = 64 units - notes §44
+double constant_level(double paramValue, bool bipolar);                   // a Constant's output, 1.0 = 64 units - paramCurves.c notes §44
 double lfo_rate_hz(uint32_t rangeMode, double paramValue);                // LFO speed in Hz for a Range setting
-double vibrato_rate_hz(double paramValue);                                // the patch Vibrato's rate - notes §45
+double vibrato_rate_hz(double paramValue);                                // the patch Vibrato's rate - paramCurves.c notes §45
 
 // These four were read off the hardware at raw 0, 64 and 127 rather than inferred.
 double pshift_semitones(double paramValue);                // PShift Semi:  -16.0 .. +15.75, quarter semitones
@@ -317,7 +317,7 @@ typedef struct {
 
 const tDxAlgorithm * dx_algorithm(uint32_t index);   // 0..31 is algorithm 1..32; out of range reads as 1
 
-// notes §46 - readouts only. The dial text uses these; the engine keeps the laws above, which these
+// paramCurves.c notes §46 - readouts only. The dial text uses these; the engine keeps the laws above, which these
 // do not replace.
 double osc_note_hz(double tune);                                                           // the Semi scale's note: 8.1758 Hz at 0, A440 at 69
 double osc_factor_ratio(double tune);                                                      // Factor: 2^((tune - 64)/12), x1 at 64

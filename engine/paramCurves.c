@@ -396,7 +396,7 @@ static double operator_env_width(uint32_t rate, double from, double to) {
 // the times themselves - `width` is a drawing width and nothing else (a real envelope spans 0.5 ms to
 // 45 s and will not draw to scale in a box), so a player reads timeParam through env_time_seconds()
 // and ignores it.
-// notes §61
+// moduleGraphics.c notes §61
 static double env_graph_time_width(const tParam * p, uint32_t index) {
     return 0.04 + (((double)p[index].value / 127.0) * 0.20);
 }
@@ -426,9 +426,9 @@ static void env_graph_add_mod_amounts(tEnvGraph * graph, int32_t timeCount) {
     }
 }
 
-// notes §86
+// moduleGraphics.c notes §86
 
-// notes §83. Reads a parameter array rather than the module, so a handle can try a value on a copy.
+// moduleGraphics.c notes §83. Reads a parameter array rather than the module, so a handle can try a value on a copy.
 bool env_stage_map(tModuleType type, const tParam * p, tEnvGraph * graph, bool applyOutputType) {
     *graph = (tEnvGraph){
         .shape = eEnvShapeLinExp
@@ -547,7 +547,7 @@ bool env_stage_map(tModuleType type, const tParam * p, tEnvGraph * graph, bool a
         }
         case moduleTypeOperator:
         {
-            // notes §86: from L4 through L1, L2 and L3 (held) and back to L4. R1-R4 are params 8, 10,
+            // moduleGraphics.c notes §86: from L4 through L1, L2 and L3 (held) and back to L4. R1-R4 are params 8, 10,
             // 12 and 14; L1-L4 are 9, 11, 13 and 15.
             double from = operator_env_level(p[15].value);
 

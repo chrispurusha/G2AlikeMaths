@@ -54,6 +54,7 @@ typedef struct {
     uint32_t  ownedCount;
 } tNordSample;
 
+bool nord_sample_load(const char * path, tNordSample * sample);           // a Nord file, not kept: the caller frees it
 void nord_sample_free(tNordSample * sample);
 const tNordSample * nord_sample_get(const char * path, uint32_t preset);   // preset: a bank's, past the last plays the last
 

@@ -446,7 +446,7 @@ static void own(tNordSample * sample, float * data) {
 }
 
 // A Nord .nsmp / .nsmp4; banks are read by the cache instead (notes §11)
-static bool nord_sample_load(const char * path, tNordSample * sample) {
+bool nord_sample_load(const char * path, tNordSample * sample) {
     long            size      = 0;
     uint8_t *       d         = read_whole_file(path, &size);
 

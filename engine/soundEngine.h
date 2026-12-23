@@ -101,7 +101,7 @@ bool sound_engine_drone_mode(void);
 // Whether the outputs roll off at the top as the G2's converter and output stage do (on by default).
 void sound_engine_set_dac_emulation(bool on);
 bool sound_engine_dac_emulation(void);
-// notes §227 - the Phaser, Chorus and Flanger store their words on the instrument's 24-bit step (off by default)
+// sound-engine-notes §227 - the Phaser, Chorus and Flanger store their words on the instrument's 24-bit step (off by default)
 void sound_engine_set_fixed_point(bool on);
 bool sound_engine_fixed_point(void);
 
@@ -149,9 +149,9 @@ uint32_t sound_engine_stats_epoch(void);
 void sound_engine_update_from_patch(void);
 // §62.3 - a CtrlSend has selected another variation for a slot; the next update_from_patch() applies it
 bool sound_engine_variation_pending(void);
-// notes §216 - a performance has been loaded: its slots start together, from the top of the master clock
+// sound-engine-notes §216 - a performance has been loaded: its slots start together, from the top of the master clock
 void sound_engine_start_performance(void);
-// notes §215 - called (from the audio thread) when a CtrlSend posts a variation change; the host rebuilds at once
+// sound-engine-notes §215 - called (from the audio thread) when a CtrlSend posts a variation change; the host rebuilds at once
 void sound_engine_set_variation_wake(void ( *wake )(void));
 
 // notes §6
@@ -160,13 +160,13 @@ const char * sound_engine_debug_text(void);
 // Audio thread, real-time context: no locks, no allocation, no logging below this line.
 // Fills frameCount frames of interleaved float, channelCount channels wide.
 void sound_engine_set_sample_rate(double sampleRate);
-// notes §217 - the output pairs the engine renders: the G2's Out 1/2 and 3/4, then its own Out 5/6 .. 15/16
+// sound-engine-notes §217 - the output pairs the engine renders: the G2's Out 1/2 and 3/4, then its own Out 5/6 .. 15/16
 #define SOUND_ENGINE_OUT_PAIRS       (8)
 #define SOUND_ENGINE_OUT_CHANNELS    (2 * SOUND_ENGINE_OUT_PAIRS)
 
 void sound_engine_render(float * out, uint32_t frameCount, uint32_t channelCount);
 
-// notes §218 - NaN repairs made by the current engine so far, and the module of the last
+// sound-engine-notes §218 - NaN repairs made by the current engine so far, and the module of the last
 uint32_t sound_engine_nan_repairs(int32_t * module);
 void sound_engine_test_inject_nan(void);
 
@@ -175,7 +175,7 @@ void sound_engine_test_inject_nan(void);
 #define SOUND_ENGINE_INPUT_CHANNELS    (4)
 void sound_engine_set_input(const float *const * in, uint32_t channelCount);
 
-// notes §202 - the voices on a worker thread, the FX pass trailing them on the audio thread. Inline is
+// sound-engine-notes §202 - the voices on a worker thread, the FX pass trailing them on the audio thread. Inline is
 // the same pipeline run on one thread, which the threaded one must match sample for sample.
 typedef enum {
     eSplitSerial,
@@ -204,7 +204,7 @@ void sound_engine_detach(void);
 // The current document's index among the engines' owners - for state kept per G2 outside this file (noteStack.c).
 uint32_t sound_engine_index(void);
 
-// notes §228 - a plug-in host's tempo, transport and song position for the calling document, before each block
+// sound-engine-notes §228 - a plug-in host's tempo, transport and song position for the calling document, before each block
 void sound_engine_set_host_clock(bool valid, bool tempoValid, double bpm, bool playing, bool beatValid, double beat);
 
 #ifdef __cplusplus

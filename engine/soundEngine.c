@@ -1274,6 +1274,7 @@ typedef struct {
     uint8_t lCurve;                // -Lin, -Exp, +Exp, +Lin
     uint8_t rCurve;
     uint8_t rate[4];               // R1-R4
+    uint8_t moduleIndex;           // its own lamp (notes §194)
     double  ratio;
     double  fixedHz;
     double  detune;                // a frequency factor
@@ -1594,12 +1595,13 @@ static _Atomic uint32_t     gMorphPeakMilliBank[SOUND_ENGINE_MAX_ENGINES][NUM_MO
 // notes §26
 #define METER_VALUE_MASK    (0xFFu)
 #define METER_WRITTEN       (1u << 8)
-#define METER_LEG_SHIFT     (16u)   // leg 1 above the flag; leg 0 occupies METER_VALUE_MASK
+#define METER_LEG_SHIFT     (16u)   // each leg above the flag; leg 0 occupies METER_VALUE_MASK
+#define METER_LEGS          (4u)    // a 4-In's and a 4-Out's
 
 // notes §27
 static _Atomic bool         gMetersDirtyBank[SOUND_ENGINE_MAX_ENGINES];
 #define gMetersDirty    (gMetersDirtyBank[SE])
-static _Atomic uint32_t     gModuleMeterBank[SOUND_ENGINE_MAX_ENGINES][locationMax][MAX_NUM_MODULES];
+static _Atomic uint64_t     gModuleMeterBank[SOUND_ENGINE_MAX_ENGINES][locationMax][MAX_NUM_MODULES];
 #define gModuleMeter    (gModuleMeterBank[SE])
 
 // notes §28
@@ -1614,17 +1616,17 @@ static _Atomic uint32_t     gModuleLedBank[SOUND_ENGINE_MAX_ENGINES][locationMax
 #define METER_FULL                (DSP_FULL_SCALE * (8388607.0 / 8388608.0)) // the word's saturation
 #define METER_HELD_CLIP           (1u)                                       // §1.1 - the hold flags
 #define METER_HELD_TOP            (2u)
-static double               gMeterEnvBank[SOUND_ENGINE_MAX_ENGINES][MAX_ENGINE_NODES][2];
+static double               gMeterEnvBank[SOUND_ENGINE_MAX_ENGINES][MAX_ENGINE_NODES][METER_LEGS];
 #define gMeterEnv                 (gMeterEnvBank[SE])
-static double               gMeterLatchBank[SOUND_ENGINE_MAX_ENGINES][MAX_ENGINE_NODES][2];
+static double               gMeterLatchBank[SOUND_ENGINE_MAX_ENGINES][MAX_ENGINE_NODES][METER_LEGS];
 #define gMeterLatch               (gMeterLatchBank[SE])
 static uint32_t             gMeterPollLeftBank[SOUND_ENGINE_MAX_ENGINES][MAX_ENGINE_NODES];
 #define gMeterPollLeft            (gMeterPollLeftBank[SE])
-static uint32_t             gMeterHeldBank[SOUND_ENGINE_MAX_ENGINES][MAX_ENGINE_NODES][2];      // METER_HELD_*
+static uint32_t             gMeterHeldBank[SOUND_ENGINE_MAX_ENGINES][MAX_ENGINE_NODES][METER_LEGS];      // METER_HELD_*
 #define gMeterHeld                (gMeterHeldBank[SE])
-static uint32_t             gMeterClipPollsBank[SOUND_ENGINE_MAX_ENGINES][MAX_ENGINE_NODES][2]; // polls left
+static uint32_t             gMeterClipPollsBank[SOUND_ENGINE_MAX_ENGINES][MAX_ENGINE_NODES][METER_LEGS]; // polls left
 #define gMeterClipPolls           (gMeterClipPollsBank[SE])
-static uint32_t             gMeterTopPollsBank[SOUND_ENGINE_MAX_ENGINES][MAX_ENGINE_NODES][2];
+static uint32_t             gMeterTopPollsBank[SOUND_ENGINE_MAX_ENGINES][MAX_ENGINE_NODES][METER_LEGS];
 #define gMeterTopPolls            (gMeterTopPollsBank[SE])
 // notes §237 - every module output's level, for the rings the editor draws round the sockets: metered
 // only while something is asking, one poll counter each for the voices and for what follows the mix
@@ -6136,23 +6138,24 @@ static void dx_fill_operator(tDxOperator * op, tModule * source, uint32_t variat
     uint32_t coarse = (uint32_t)param_value(source, variation, OP_PARAM_COARSE);
     uint32_t fine   = (uint32_t)param_value(source, variation, OPERATOR_FINE_PARAM);
 
-    op->present    = true;
-    op->active     = (param_value(source, variation, OP_PARAM_ACTIVE) != 0.0);
-    op->kbt        = (param_value(source, variation, OP_PARAM_KBT) != 0.0);
-    op->sync       = (param_value(source, variation, OP_PARAM_SYNC) != 0.0);
-    op->fixed      = (source->param[variation][OPERATOR_RATIO_FIXED_PARAM].value != 0);
-    op->ratio      = operator_ratio(coarse, fine);
-    op->fixedHz    = operator_fixed_hz(coarse, fine);
-    op->detune     = exp2(((param_value(source, variation, OP_PARAM_DETUNE) - 7.0) * DX_DETUNE_CENTS_PER_STEP) / 1200.0);
-    op->outLevel   = dx_word24(dx_level_entry(param_value(source, variation, OP_PARAM_LEVEL)) - DX_LEVEL_TOP);
-    op->keyVel     = (int32_t)lround(param_value(source, variation, OP_PARAM_KEYVEL)) * OP_SEVENTH_WORD;
-    op->rateScale  = (int32_t)lround(param_value(source, variation, OP_PARAM_RATESCALE)) * OP_RATESCALE_WORD;
-    op->breakPoint = ((int32_t)lround(param_value(source, variation, OP_PARAM_BRPT)) - OP_BREAKPOINT_E4) * OP_NOTE_WORD;
-    op->lCurve     = (uint8_t)source->param[variation][OP_PARAM_LCURVE].value;
-    op->rCurve     = (uint8_t)source->param[variation][OP_PARAM_RCURVE].value;
-    op->lDepth     = (int32_t)lround(param_value(source, variation, OP_PARAM_LDEPTH)) * OP_DEPTH_WORD;
-    op->rDepth     = (int32_t)lround(param_value(source, variation, OP_PARAM_RDEPTH)) * OP_DEPTH_WORD;
-    op->aMod       = param_value(source, variation, OP_PARAM_AMOD) / 7.0;
+    op->present     = true;
+    op->moduleIndex = (uint8_t)source->key.index;
+    op->active      = (param_value(source, variation, OP_PARAM_ACTIVE) != 0.0);
+    op->kbt         = (param_value(source, variation, OP_PARAM_KBT) != 0.0);
+    op->sync        = (param_value(source, variation, OP_PARAM_SYNC) != 0.0);
+    op->fixed       = (source->param[variation][OPERATOR_RATIO_FIXED_PARAM].value != 0);
+    op->ratio       = operator_ratio(coarse, fine);
+    op->fixedHz     = operator_fixed_hz(coarse, fine);
+    op->detune      = exp2(((param_value(source, variation, OP_PARAM_DETUNE) - 7.0) * DX_DETUNE_CENTS_PER_STEP) / 1200.0);
+    op->outLevel    = dx_word24(dx_level_entry(param_value(source, variation, OP_PARAM_LEVEL)) - DX_LEVEL_TOP);
+    op->keyVel      = (int32_t)lround(param_value(source, variation, OP_PARAM_KEYVEL)) * OP_SEVENTH_WORD;
+    op->rateScale   = (int32_t)lround(param_value(source, variation, OP_PARAM_RATESCALE)) * OP_RATESCALE_WORD;
+    op->breakPoint  = ((int32_t)lround(param_value(source, variation, OP_PARAM_BRPT)) - OP_BREAKPOINT_E4) * OP_NOTE_WORD;
+    op->lCurve      = (uint8_t)source->param[variation][OP_PARAM_LCURVE].value;
+    op->rCurve      = (uint8_t)source->param[variation][OP_PARAM_RCURVE].value;
+    op->lDepth      = (int32_t)lround(param_value(source, variation, OP_PARAM_LDEPTH)) * OP_DEPTH_WORD;
+    op->rDepth      = (int32_t)lround(param_value(source, variation, OP_PARAM_RDEPTH)) * OP_DEPTH_WORD;
+    op->aMod        = param_value(source, variation, OP_PARAM_AMOD) / 7.0;
 
     for (uint32_t s = 0; s < 4; s++) {
         op->rate[s]  = dx_rate(param_value(source, variation, OP_PARAM_R1 + (2 * s)));
@@ -7662,7 +7665,7 @@ static int32_t add_node(tSoundEngineParams * params, tModule * module, uint32_t 
 // notes §96
 // A node that makes a signal out of nothing, so a chain containing one is not silent by
 // construction. ONE list, because the two callers below disagreeing is how DrumSynth's own rig
-// came to report "Nothing is patched into it" - notes §193.
+// came to report "Nothing is patched into it": built, ten nodes, and silent.
 static bool node_is_generator(tNodeKind kind) {
     return (kind == eNodeOsc)
            || (kind == eNodeOscShp)
@@ -10438,19 +10441,19 @@ bool sound_engine_module_led(uint32_t location, uint32_t moduleIndex, uint32_t l
 bool sound_engine_module_meter(uint32_t location, uint32_t moduleIndex, uint32_t leg, uint32_t * value) {
     SE_LOCAL;
 
-    if ((leg > 1u) || (value == NULL) || (location >= (uint32_t)locationMax) || (moduleIndex >= MAX_NUM_MODULES)) {
+    if ((leg >= METER_LEGS) || (value == NULL) || (location >= (uint32_t)locationMax) || (moduleIndex >= MAX_NUM_MODULES)) {
         return false;
     }
 
     if (atomic_load_explicit(&gActive, memory_order_relaxed) == false) {
         return false;
     }
-    uint32_t stored = atomic_load_explicit(&gModuleMeter[location][moduleIndex], memory_order_relaxed);
+    uint64_t stored = atomic_load_explicit(&gModuleMeter[location][moduleIndex], memory_order_relaxed);
 
     if ((stored & METER_WRITTEN) == 0u) {
         return false;       // nothing has ever metered this module
     }
-    *value = (stored >> (leg * METER_LEG_SHIFT)) & METER_VALUE_MASK;
+    *value = (uint32_t)(stored >> (leg * METER_LEG_SHIFT)) & METER_VALUE_MASK;
     return true;
 }
 
@@ -12761,7 +12764,8 @@ static inline bool node_metered(tNodeKind kind) {
         case eNodeMix:
         case eNodeMixStereo:
         case eNodeFxIn:
-        case eNodeAudioIn:  // §37 - a 4-In's first two of four
+        case eNodeAudioIn:
+        case eNodeIn4Bus:
         case eNodeOut:
         case eNodeEq:       // §1.1 - these four meter their own output, as the mixers do
         case eNodeFltComb:
@@ -12823,14 +12827,29 @@ static uint32_t meter_poll(double * follower, double * latch, uint32_t * held, u
     return level;
 }
 
-static void meter_node(SE_ARG, const tEngineNode * spec, uint32_t n, double left, double right) {
-    // BOTH LEGS, because a stereo module draws two meters and feeding only the left would
-    // leave the right showing whatever the instrument last sent - which is worse than
-    // showing nothing, because it looks live and is not.
-    const double legs[2] = {left, right};
+// The kind alone, asked of every module at every sample: the rest of the node is out of the cache
+static inline bool kind_may_meter_four(tNodeKind kind) {
+    return (kind == eNodeOut) || (kind == eNodeAudioIn) || (kind == eNodeIn4Bus);
+}
 
-    for (uint32_t leg = 0u; leg < 2u; leg++) {
-        gMeterLatch[n][leg] = fmax(gMeterLatch[n][leg], fabs(legs[leg]));
+// A 4-In and a 4-Out draw four meters, every other module one or two
+static inline uint32_t node_meter_legs(const tEngineNode * spec) {
+    return (kind_may_meter_four(spec->kind) && ((spec->outFour == true) || (spec->audioInLegs == METER_LEGS))) ? METER_LEGS : 2u;
+}
+
+static void meter_node(SE_ARG, const tEngineNode * spec, uint32_t n, const double * legs) {
+    // EVERY LEG the face draws a meter for, or the rest would show whatever the instrument last sent
+    uint32_t count  = node_meter_legs(spec);
+
+    double * latch  = gMeterLatch[n];
+
+    // two legs, the usual case, without a loop: this runs for every metered module at every sample
+    latch[0]          = fmax(latch[0], fabs(legs[0]));
+    latch[1]          = fmax(latch[1], fabs(legs[1]));
+
+    if (count == METER_LEGS) {
+        latch[2] = fmax(latch[2], fabs(legs[2]));
+        latch[3] = fmax(latch[3], fabs(legs[3]));
     }
 
     if (gMeterPollLeft[n] > 0u) {
@@ -12839,13 +12858,13 @@ static void meter_node(SE_ARG, const tEngineNode * spec, uint32_t n, double left
     }
     gMeterPollLeft[n] = (uint32_t)lround(METER_POLL_SECONDS * gSampleRate);
 
-    uint32_t     packed  = METER_WRITTEN;
+    uint64_t packed = METER_WRITTEN;
 
-    for (uint32_t leg = 0u; leg < 2u; leg++) {
+    for (uint32_t leg = 0u; leg < count; leg++) {
         uint32_t level = meter_poll(&gMeterEnv[n][leg], &gMeterLatch[n][leg], &gMeterHeld[n][leg],
                                     &gMeterClipPolls[n][leg], &gMeterTopPolls[n][leg]);
 
-        packed |= (level << (leg * METER_LEG_SHIFT));
+        packed |= ((uint64_t)level << (leg * METER_LEG_SHIFT));
     }
 
     if (atomic_exchange_explicit(&gModuleMeter[spec->location][spec->moduleIndex],
@@ -14438,21 +14457,25 @@ static double logic_delay_step(SE_ARG, uint32_t voice, uint32_t n, const tEngine
 
 // The panel lamps a module shows, one bit each, published for the face to read (notes §194). One voice
 // publishes, the one the meters follow (notes §191); an FX Area module runs once and always does.
-static inline void publish_module_lamps(SE_ARG, uint32_t voice, const tEngineNode * spec, uint32_t lit) {
+static inline void publish_lamps_at(SE_ARG, uint32_t voice, const tEngineNode * spec, uint32_t moduleIndex, uint32_t lit) {
     if ((spec->postMix == false) && (voice != gMeterVoice)) {
         return;
     }
     uint32_t lamp = METER_WRITTEN | (lit & METER_VALUE_MASK);
 
     // notes §231 - a plain read first: the lamp is almost always unchanged, and the exchange is a locked write
-    if (atomic_load_explicit(&gModuleLed[spec->location][spec->moduleIndex], memory_order_relaxed) == lamp) {
+    if (atomic_load_explicit(&gModuleLed[spec->location][moduleIndex], memory_order_relaxed) == lamp) {
         return;
     }
 
-    if (atomic_exchange_explicit(&gModuleLed[spec->location][spec->moduleIndex],
+    if (atomic_exchange_explicit(&gModuleLed[spec->location][moduleIndex],
                                  lamp, memory_order_relaxed) != lamp) {
         atomic_store_explicit(&gMetersDirty, true, memory_order_relaxed);
     }
+}
+
+static inline void publish_module_lamps(SE_ARG, uint32_t voice, const tEngineNode * spec, uint32_t lit) {
+    publish_lamps_at(tEngineIdx, voice, spec, spec->moduleIndex, lit);
 }
 
 static inline void publish_module_led(SE_ARG, uint32_t voice, const tEngineNode * spec, bool lit) {
@@ -15087,6 +15110,13 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
             }
             value[n][0] = (spec->active == true) ? dx_step(tEngineIdx, voice, n, paramsIn, spec, ops, voicePitch, value) : 0.0;
             value[n][1] = value[n][0];
+
+            for (uint32_t k = 0; ((voice == gMeterVoice) || (spec->postMix == true)) && (k < DX_OPERATORS); k++) {   // notes §194 - the gate, a lamp each
+                if (ops[k].present == true) {
+                    publish_lamps_at(tEngineIdx, voice, spec, ops[k].moduleIndex, gDxGate[voice][n] ? 1u : 0u);
+                }
+            }
+
             break;
         }
         case eNodeKeyboard:
@@ -15274,6 +15304,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
             value[n][0]          = logic_level(gLogicState[voice][n] == false);   // NotQ
             // §38.3 - D-type's Q is the state before this step
             value[n][1]          = logic_level((spec->logicToggled == true) ? gLogicState[voice][n] : before);
+            publish_module_lamps(tEngineIdx, voice, spec, (logic_high(value[n][0]) ? 1u : 0u) | (logic_high(value[n][1]) ? 2u : 0u));   // notes §194
             break;
         }
         case eNodeKeyQuant:
@@ -15447,11 +15478,13 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
         case eNodeNoiseGate:
         {
             noise_gate_step(tEngineIdx, voice, n, spec, a, value, value[n]);
+            publish_module_led(tEngineIdx, voice, spec, gLadder[voice][n][2] > 0.0);   // notes §194 - open
             break;
         }
         case eNodePitchTrack:
         {
             pitch_track_step(tEngineIdx, voice, gLadder[voice][n], spec, a, value[n]);
+            publish_module_led(tEngineIdx, voice, spec, logic_high(value[n][2]));   // notes §194 - the gate
             break;
         }
         case eNodeVocoder:
@@ -15479,7 +15512,11 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
                 in8[k] = signal_in(spec, value, k);
             }
 
-            value[n][0] = mux8x_step(spec, signal_in(spec, value, 8), in8);
+            double ctrl = signal_in(spec, value, 8);
+
+            value[n][0] = mux8x_step(spec, ctrl, in8);
+            // notes §194 - the input nearest Ctrl
+            publish_module_lamps(tEngineIdx, voice, spec, 1u << (uint32_t)lround(fmin(fmax(ctrl * UNITS_PER_FULL_SCALE, 0.0), MUX8X_CTRL_MAX) / MUX8X_SPACING));
             break;
         }
         case eNodeLevScaler:
@@ -16239,7 +16276,7 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
 
     // The Voice Area's meters are fed from the voice sum instead - notes §191
     if ((spec->postMix == true) && node_metered(spec->kind)) {
-        meter_node(tEngineIdx, spec, n, value[n][0], value[n][1]);
+        meter_node(tEngineIdx, spec, n, value[n]);
     }
 }
 
@@ -16445,7 +16482,7 @@ static void device_filters_tick(SE_ARG) {
 static void stage_voices(SE_ARG, const tSoundEngineParams * p, const tStageCtx * ctx, double value[][NODE_OUTPUTS], tSmoothWhich smooth) {
     uint32_t n            = 0;
     double   voiceSum[MAX_ENGINE_NODES][NODE_OUTPUTS];             // notes §221 - [k][0] per planned pair, unless unplanned
-    double   meterValue[MAX_ENGINE_NODES][2];                      // the metered voice's own output - notes §191
+    double   meterValue[MAX_ENGINE_NODES][METER_LEGS];             // the metered voice's own output - notes §191
     bool     ctlTick      = ctl_tick(tEngineIdx, &gCtlPhaseVoice); // notes §203
 
     device_filters_tick(tEngineIdx);                               // §70.13a - once a sample, before any voice reads them
@@ -16622,6 +16659,11 @@ static void stage_voices(SE_ARG, const tSoundEngineParams * p, const tStageCtx *
                     meterValue[n][0] = value[n][0] * level;
                     meterValue[n][1] = value[n][1] * level;
 
+                    if (kind_may_meter_four(p->node[n].kind)) {
+                        meterValue[n][2] = value[n][2] * level;
+                        meterValue[n][3] = value[n][3] * level;
+                    }
+
                     if (signalMeters) {
                         signal_latch(tEngineIdx, &p->node[n], n, value[n], level);
                     }
@@ -16678,7 +16720,7 @@ static void stage_voices(SE_ARG, const tSoundEngineParams * p, const tStageCtx *
 
     for (n = 0; n < p->nodeCount; n++) {
         if ((p->node[n].postMix == false) && node_metered(p->node[n].kind)) {
-            meter_node(tEngineIdx, &p->node[n], n, meterValue[n][0], meterValue[n][1]);
+            meter_node(tEngineIdx, &p->node[n], n, meterValue[n]);
         }
     }
 
