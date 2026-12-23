@@ -225,7 +225,7 @@ g2am_destroy(e);   // closes the audio device too, if the library opened it
 check(e, g2am_set_economy(e, 1));        // the device's rate below 88.2 kHz: no latency, not the G2's 96 kHz
 check(e, g2am_set_fixed_point(e, 1));    // the Phaser, Chorus and Flanger on the G2's 24-bit step
 check(e, g2am_set_output_stage(e, 0));   // flat outputs; on (the default) rolls the top off as the G2 does
-int frames_late = g2am_latency(e);       // 31 at 44.1/48 kHz, 0 at 88.2 kHz and above or with economy
+int frames_late = g2am_latency(e);       // 31 at 44.1/48 kHz (0 with economy), 0 at 88.2/96, 63 at 176.4/192
 check(e, g2am_set_offline(e, 1));        // rendering faster than real time: see below
 ```
 

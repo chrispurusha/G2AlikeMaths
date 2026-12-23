@@ -133,10 +133,10 @@ void g2am_all_notes_off(g2am_engine * e);
 void g2am_render(g2am_engine * e, const float * const * in, int in_count, float * const * out, int out_count, int frames);
 
 // How many frames g2am_render()'s output trails its input: the resampling to and from the engine's 96 kHz, so
-// none at 88.2 kHz and above, or with economy on. Any thread; changes with g2am_prepare() and g2am_set_economy().
+// 31 below 88.2 kHz (0 with economy on), none at 88.2 and 96 kHz, and 63 at 176.4 kHz and above. Any thread; changes with g2am_prepare() and g2am_set_economy().
 int g2am_latency(const g2am_engine * e);
 
-// Economy (CONTROL): 1 runs the graph at the device's own rate below 88.2 kHz - no resampling, so no latency and
+// Economy (CONTROL): 1 runs the graph at the device's own rate below 88.2 kHz - no resampling there, so no latency and
 // about half the work, but not the G2's rate: the parts with 96 kHz internals step twice a sample to stay close.
 // 0, the default, is the G2's 96 kHz. Applied between blocks; the patch's state is cleared, a moment's silence.
 int g2am_set_economy(g2am_engine * e, int on);

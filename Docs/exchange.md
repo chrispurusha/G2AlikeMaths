@@ -81,7 +81,8 @@ API version stays 1: nothing has been released against it yet.
 Two additions to the API, both compatible (API version stays 1):
 
 - `g2am_latency(e)`: how many frames the output trails the input - 31 below 88.2 kHz (the resampling to and from
-  the engine's 96 kHz), none at 88.2 kHz and above. Measured, and checked at five rates by `make test`.
+  the engine's 96 kHz), none at 88.2 and 96 kHz, and 63 at 176.4 kHz and above (2026-12-23: the engine stays at
+  88.2 or 96 kHz there). Measured, and checked at six rates by `make test`.
 - `g2am_lfo_link(e, slot, area, module, from_slot, offset)`: beyond the G2, so only with `extensions` on. Sets a
   Phaser's or Flanger's internal LFO to the same module's in another slot, plus a fraction of a cycle; made on the
   audio thread between blocks. Built for AllAlike's ModAlike (a stereo effect plug-in); you can ignore it.

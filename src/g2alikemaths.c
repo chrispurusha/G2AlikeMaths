@@ -1165,14 +1165,20 @@ void g2am_render(g2am_engine * e, const float * const * in, int in_count, float 
 
 #define G2AM_RESAMPLE_LATENCY    (31)   // notes §7 - measured; tests/test_g2am.c checks it at each rate
 
-#define G2AM_GRAPH_RATE_MIN      (88200.0)   // from here up the graph runs at the device's rate
+#define G2AM_HIGH_RATE_LATENCY   (63)   // from 176.4 kHz the graph runs at half the device's rate (a quarter, from 352.8)
+
+#define G2AM_GRAPH_RATE_MIN      (88200.0)   // from here up to twice it the graph runs at the device's rate
 
 // notes §7 - from what was asked for, not what the audio thread has applied yet, so it is right at once
 int g2am_latency(const g2am_engine * e) {
-    if ((e == NULL) || e->economy || (e->sampleRate >= G2AM_GRAPH_RATE_MIN)) {
+    if (e == NULL) {
         return 0;
     }
-    return G2AM_RESAMPLE_LATENCY;
+
+    if (e->sampleRate >= (2.0 * G2AM_GRAPH_RATE_MIN)) {
+        return G2AM_HIGH_RATE_LATENCY;
+    }
+    return (e->economy || (e->sampleRate >= G2AM_GRAPH_RATE_MIN)) ? 0 : G2AM_RESAMPLE_LATENCY;
 }
 
 int g2am_set_fixed_point(g2am_engine * e, int on) {

@@ -502,9 +502,9 @@ static void test_offline(void) {
 
 static void test_latency(void) {
     printf("latency, as reported and as measured\n");
-    double rates[] = {44100.0, 48000.0, 88200.0, 96000.0, 192000.0, 44100.0, 48000.0};
+    double rates[] = {44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0, 44100.0, 48000.0, 192000.0};
 
-    for (int r = 0; r < 7; r++) {   // the last two with economy on
+    for (int r = 0; r < 9; r++) {   // the last three with economy on
         g2am_config   c = {G2AM_API_VERSION, rates[r], BLOCK, 0};
         g2am_engine * e = g2am_create(&c);
         float         l[BLOCK], rr[BLOCK], in[BLOCK];
@@ -518,7 +518,7 @@ static void test_latency(void) {
         OK(e, g2am_module_add(e, 0, "fx", 3, "2-Out"));
         OK(e, g2am_param_set(e, 0, "fx", 1, 2, 0, 0));
         OK(e, g2am_cable_add(e, 0, "fx", 1, 0, 1, 3, 0));
-        OK(e, g2am_set_economy(e, (r >= 5) ? 1 : 0));
+        OK(e, g2am_set_economy(e, (r >= 6) ? 1 : 0));
         OK(e, g2am_commit(e));
 
         for (int b = 0; b < 60; b++) {
@@ -535,7 +535,7 @@ static void test_latency(void) {
             }
         }
 
-        CHECK(at == g2am_latency(e), "%.0f Hz%s: measured %ld, reported %d", rates[r], (r >= 5) ? " economy" : "", at, g2am_latency(e));
+        CHECK(at == g2am_latency(e), "%.0f Hz%s: measured %ld, reported %d", rates[r], (r >= 6) ? " economy" : "", at, g2am_latency(e));
         g2am_destroy(e);
     }
 }
