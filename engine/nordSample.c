@@ -807,6 +807,15 @@ static void emu_preset_load(const char * path, tEmuBank * bank, uint32_t preset,
 }
 
 void nord_sample_free(tNordSample * sample) {
+    for (uint32_t z = 0; z < sample->zoneCount; z++) {
+        tNordZoneMap * map = sample->zone[z].map;
+
+        if (map != NULL) {
+            free(map->attack);
+            free(map);
+        }
+    }
+
     for (uint32_t i = 0; i < sample->ownedCount; i++) {
         free(sample->owned[i]);
     }

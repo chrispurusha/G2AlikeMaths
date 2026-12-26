@@ -28,9 +28,14 @@ HEADERS=(
     topbarControls.def types.h
 )
 
-# Headers only, no SynthLib code: types the engine's headers name (design.md §6)
+# Headers only: types the engine's headers name (design.md §6)
 SYNTHLIB_HEADERS=(
     floatingPanel.h geometry.h meterView.h synthlibDefs.h synthlibGlobals.h synthlibQueue.h synthlibTap.h synthlibTypes.h
+)
+
+# SynthLib code: the time-stretch behind the Sampler's Stretch
+SYNTHLIB_AUDIO=(
+    synthlibBetween.c synthlibBetween.h synthlibFft.c synthlibFft.h synthlibStretch.c synthlibStretch.h
 )
 
 rm -rf "$OUT"
@@ -44,6 +49,10 @@ cp "$G2/plugin/g2HostIo.c" "$OUT/g2HostIo.c"
 
 for f in "${SYNTHLIB_HEADERS[@]}"; do
     cp "$SL/src/$f" "$OUT/synthlib/$f"
+done
+
+for f in "${SYNTHLIB_AUDIO[@]}"; do
+    cp "$SL/audio/$f" "$OUT/synthlib/$f"
 done
 
 # Each module's verdict, from the evidence table behind G2Alike's Docs/engine-module-status.md:

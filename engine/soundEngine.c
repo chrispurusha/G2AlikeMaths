@@ -52,6 +52,7 @@ extern "C" {
 #include "voiceBudget.h"
 #include "waveModels.h"
 #include "nordSample.h"
+#include "samplerSmooth.h"
 #include "soundEngine.h"
 
 // See soundEngine.h for what this does and does not attempt.
@@ -238,6 +239,7 @@ static bool filter_param_map(tModuleType type, tFilterParams * map) {
 #define SAMPLER_PARAM_SPRAY          (17)  // notes §213f - kept in fmAmount, its amount in fltFmAmount
 #define SAMPLER_PARAM_SPRAY_MOD      (18)
 #define SAMPLER_IN_SPRAY             (7)
+#define SAMPLER_PARAM_STRETCH        (19) // notes §213g - 0 the grains, else a tSynthLibMaterial and one
 #define ENV_PARAM_RELEASE            (4)
 #define ENV_PARAM_OUT_TYPE           (5)  // posStrMap: Pos, PosInv, Neg, NegInv, Bip, BipInv
 #define ENV_INPUT_GATE               (1)  // node input: 0 is the audio, 1 the Gate jack, 2 AM
@@ -1082,7 +1084,8 @@ typedef struct {
     uint8_t             backModule[MAX_NODE_INPUTS]; // while building: the module the leg waits for
     uint8_t             backOut[MAX_NODE_INPUTS];    // and which of its outputs
     uint8_t             backSlot[MAX_NODE_INPUTS];   // once resolved: its slot in gBackValue
-    uint8_t             backPad[2];
+    uint8_t             samplerStretch;              // notes §213g
+    uint8_t             backPad;
 
     double              level[MAX_NODE_LEVELS]; // mixer channel levels, then 1.0 for the Chain input(s);
                                                 // MixStereo: L and R gain of each channel, interleaved
@@ -6823,6 +6826,7 @@ static int32_t add_node(tSoundEngineParams * params, tModule * module, uint32_t 
             node->shapeModAmount                 = param_value(module, variation, SAMPLER_PARAM_GRAIN_MOD);
             node->fmAmount                       = param_value(module, variation, SAMPLER_PARAM_SPRAY);
             node->fltFmAmount                    = param_value(module, variation, SAMPLER_PARAM_SPRAY_MOD);
+            node->samplerStretch                 = (uint8_t)param_value(module, variation, SAMPLER_PARAM_STRETCH);
             {
                 uint32_t samplersBefore = 0;   // notes §213b - this Sampler's grain bank
 
@@ -8265,6 +8269,22 @@ static bool params_differ(const tSoundEngineParams * a, const tSoundEngineParams
            || (memcmp(a->dxOp, b->dxOp, params_ops(a) * sizeof(a->dxOp[0])) != 0);
 }
 
+#define SAMPLER_GRAIN_BANKS    (8)      // Samplers per slot that can change speed
+static _Atomic(tSamplerSmooth *) gSamplerSmoothBank[SOUND_ENGINE_MAX_ENGINES][SAMPLER_GRAIN_BANKS];
+#define gSamplerSmooth         (gSamplerSmoothBank[SE])
+
+// notes §213g - what a smooth stretch needs, made before the audio thread hears of it
+static void samplers_prepare(SE_ARG, const tSoundEngineParams * params) {
+    for (uint32_t n = 0; n < params->nodeCount; n++) {
+        const tEngineNode * node = &params->node[n];
+
+        if (  (node->kind == eNodeSampler) && (node->samplerStretch > 0u) && (node->active == true)
+           && (node->level[SAMPLER_LEVEL_GRAIN_BANK] < (double)SAMPLER_GRAIN_BANKS)) {
+            sampler_smooth_prepare(&gSamplerSmooth[(uint32_t)node->level[SAMPLER_LEVEL_GRAIN_BANK]], params->voiceCount, node->sample);
+        }
+    }
+}
+
 static void build_snapshot(SE_ARG, tSoundEngineParams * out) {
     static _Thread_local tSoundEngineParams snapshot;
     tModule *                               tapModule = NULL;
@@ -8541,6 +8561,7 @@ static void build_snapshot(SE_ARG, tSoundEngineParams * out) {
         snapshot.voiceCount = budget_assigned_voices(engine_slot(), snapshot.voiceCount);   // notes §238
         snapshot.restVoices = snapshot.voiceCount;
     }
+    samplers_prepare(tEngineIdx, &snapshot);
     params_copy(out, &snapshot);
 }
 
@@ -15075,7 +15096,6 @@ typedef struct {
 } tSamplerMod;
 
 // notes §213b - two Hann grains half a grain apart, each reading from the playhead plus its own offset
-#define SAMPLER_GRAIN_BANKS       (8)          // Samplers per slot that can change speed
 #define SAMPLER_SPEED_SMOOTH_S    (0.02)
 #define SAMPLER_STOP_FADE         (1.0 / 32.0) // one dial step either side of Stop fades the output
 
@@ -15084,7 +15104,8 @@ typedef struct {
     double   phase;     // grain A's, 0..1; grain B is half a grain on
     double   offset[2];
     uint32_t seed;      // notes §213f - Spray's scatter
-    uint32_t pad;
+    uint32_t stretch;   // notes §213g - the Stretch that plays, the dial's own once it has faded out
+    double   smooth;    // how much of what is heard is the smooth stretch; below 0 for a note just begun
 } tSamplerGrain;
 static tSamplerGrain gSamplerGrainBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][SAMPLER_GRAIN_BANKS];
 #define gSamplerGrain    (gSamplerGrainBank[SE])
@@ -15129,6 +15150,8 @@ static double sampler_wrap(const tNordZone * zone, double at, bool inLoop) {
 static double sampler_mod_dial(double dial, double amount, double jack) {
     return fmin(fmax(dial + (jack * PITCH_MOD_SEMITONES * amount / 64.0), 0.0), 127.0);
 }
+
+#define SAMPLER_SMOOTH_FADE_S    (0.01)   // between the grains and the smooth stretch
 
 static void sampler_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec, double voicePitch, const tSamplerMod * mod, double * left,
                          double * right) {
@@ -15188,6 +15211,7 @@ static void sampler_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode *
             grain->phase     = 0.0;
             grain->offset[0] = 0.0;
             grain->offset[1] = 0.0;
+            grain->smooth    = -1.0;
             grain->seed      = (voice * 2654435761u) ^ (uint32_t)gVoice[voice].trigger;
         }
         // notes §213 - a rebuild clears this state, and a voice whose key is already up would replay its
@@ -15269,11 +15293,43 @@ static void sampler_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode *
     double            spray   = (grain == NULL) ? 0.0
                                 : sampler_spray_seconds(sampler_mod_dial(spec->fmAmount, spec->fltFmAmount, mod->spray)) * rate * gSampleRate;
 
+    // notes §213g - the smooth stretch: forwards only, and neither at x1 nor with Spray
+    double            part    = 0.0;
+
+    if (grain != NULL) {
+        bool   begins = (grain->smooth < 0.0);
+        bool   wanted = (spec->samplerStretch > 0u) && (speed >= SAMPLER_STOP_FADE) && (speed != 1.0) && (spray <= 0.0);
+        double step   = 1.0 / (SAMPLER_SMOOTH_FADE_S * gSampleRate);
+
+        if (grain->smooth <= 0.0) {
+            grain->stretch = spec->samplerStretch;
+        }
+        wanted        = wanted && (grain->stretch == spec->samplerStretch);
+        grain->smooth = begins ? (wanted ? 1.0 : 0.0) : wanted ? fmin(1.0, grain->smooth + step) : fmax(0.0, grain->smooth - step);
+
+        if (grain->stretch > 0u) {
+            tSamplerSmooth * smooth = atomic_load_explicit(&gSamplerSmooth[(uint32_t)spec->level[SAMPLER_LEVEL_GRAIN_BANK]], memory_order_acquire);
+            double           l = 0.0, r = 0.0;
+
+            if (begins || (grain->smooth <= 0.0)) {
+                sampler_smooth_rest(smooth, voice);
+            }
+
+            if ((grain->smooth > 0.0) && sampler_smooth_read(smooth, voice, zone, grain->stretch - 1u, at, fmax(speed, SAMPLER_STOP_FADE), rate,
+                                                             gSampleRate, &l, &r)) {
+                part   = grain->smooth;
+                *left  = l * part * gain;
+                *right = r * part * gain;
+            }
+        }
+    }
+    double grains = (1.0 - part) * gain;
+
     if ((fabs(speed) == 1.0) && aligned && (spray <= 0.0)) {
         // notes §213b - x1 either way: both grains would read the playhead, so read it once
-        *left  = sampler_read(zone, at, 0u) * gain;
-        *right = sampler_read(zone, at, 1u) * gain;
-    } else if (grain != NULL) {
+        *left  += sampler_read(zone, at, 0u) * grains;
+        *right += sampler_read(zone, at, 1u) * grains;
+    } else if ((grain != NULL) && (part < 1.0)) {
         for (uint32_t g = 0; g < 2u; g++) {
             double phase = fmod(grain->phase + (0.5 * (double)g), 1.0);
             double from  = sampler_wrap(zone, at + grain->offset[g], state[7] != 0.0);
@@ -15281,8 +15337,8 @@ static void sampler_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode *
             if (from >= 0.0) {
                 double window = 0.5 - (0.5 * cos(2.0 * M_PI * phase));
 
-                *left  += sampler_read(zone, from, 0u) * window * gain;
-                *right += sampler_read(zone, from, 1u) * window * gain;
+                *left  += sampler_read(zone, from, 0u) * window * grains;
+                *right += sampler_read(zone, from, 1u) * window * grains;
             }
         }
     }

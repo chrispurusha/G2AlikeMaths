@@ -28,22 +28,31 @@
 #define NORD_SAMPLE_MAX_PRESETS         (256)  // notes §11 - an E-mu bank's, the empty ones not counted
 #define NORD_SAMPLE_PRESET_NAME_SIZE    (32)
 
+#define NORD_ZONE_FRAMES                (8)
+
+typedef struct {            // sound-engine-notes §213g - what samplerSmooth.c found out about a zone
+    double    frame[NORD_ZONE_FRAMES];
+    int32_t * attack;
+    int       count;
+} tNordZoneMap;
+
 typedef struct {
-    float *  data;          // -1..1, `channels` interleaved
-    uint32_t channels;      // notes §9 - 1 or 2
-    uint32_t length;        // frames
-    double   rootNote;      // MIDI note the zone sounds at its own rate (notes §3)
-    double   sampleRate;    // the zone's own (notes §3)
-    bool     looped;        // notes §5 - loopStart to loopEnd repeats (a Nord zone's loop ends with the zone)
+    float *  data;               // -1..1, `channels` interleaved
+    uint32_t channels;           // notes §9 - 1 or 2
+    uint32_t length;             // frames
+    double   rootNote;           // MIDI note the zone sounds at its own rate (notes §3)
+    double   sampleRate;         // the zone's own (notes §3)
+    bool     looped;             // notes §5 - loopStart to loopEnd repeats (a Nord zone's loop ends with the zone)
     uint32_t loopStart;
-    uint32_t loopEnd;       // frames, exclusive
-    uint32_t id;            // notes §6 - how the key map names the zone
-    int32_t  keyLow;        // notes §6 - the keys it plays, from the key map
+    uint32_t loopEnd;            // frames, exclusive
+    uint32_t id;                 // notes §6 - how the key map names the zone
+    int32_t  keyLow;             // notes §6 - the keys it plays, from the key map
     int32_t  keyHigh;
-    int32_t  velLow;        // notes §10 - the velocities it plays, 0-127 unless the map says otherwise
+    int32_t  velLow;             // notes §10 - the velocities it plays, 0-127 unless the map says otherwise
     int32_t  velHigh;
-    double   gain;          // notes §6 - linear, the file's level times the zone's
-    double   detune;        // notes §6 - semitones
+    double   gain;               // notes §6 - linear, the file's level times the zone's
+    double   detune;             // notes §6 - semitones
+    _Atomic(tNordZoneMap *) map; // sound-engine-notes §213g - NULL until a Sampler stretches it smoothly
 } tNordZone;
 
 typedef struct {
@@ -56,7 +65,7 @@ typedef struct {
 
 bool nord_sample_load(const char * path, tNordSample * sample);           // a Nord file, not kept: the caller frees it
 void nord_sample_free(tNordSample * sample);
-const tNordSample * nord_sample_get(const char * path, uint32_t preset);   // preset: a bank's, past the last plays the last
+const tNordSample * nord_sample_get(const char * path, uint32_t preset);  // preset: a bank's, past the last plays the last
 
 typedef enum {
     eNordSampleNotLoaded,   // not asked for yet: the engine loads a file when it builds the patch

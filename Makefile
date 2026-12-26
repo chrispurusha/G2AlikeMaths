@@ -34,7 +34,7 @@ else
     SHFLAGS := -shared
 endif
 
-ENGINE_SRC := $(wildcard engine/*.c) $(wildcard g2alike/*.c)
+ENGINE_SRC := $(wildcard engine/*.c) $(wildcard g2alike/*.c) $(wildcard g2alike/synthlib/*.c)
 LIB_SRC    := $(wildcard src/*.c)
 OBJ        := $(patsubst %.c,$(BUILD)/obj/%.o,$(ENGINE_SRC) $(LIB_SRC))
 STATIC     := $(BUILD)/libg2alikemaths.a

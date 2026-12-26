@@ -104,7 +104,8 @@ layer the plug-in uses).
 `utils.c` (bit helpers), the USB message queue (`msgQueue.c`) and undo (`undo.c`). The reader would need those
 stubbed, or a small reader of its own, so it is left out of v1 (§10).
 
-**From SynthLib, without `g2am_load_patch()`: no code.** Six headers only, pulled in through G2Alike's `types.h` and `globalVars.h`:
+**From SynthLib, without `g2am_load_patch()`: the time-stretch behind the Sampler's Stretch** (`synthlibStretch`, `synthlibFft`,
+`synthlibBetween`, since 2026-12-26), copied into `g2alike/synthlib/` by `sync-from-g2alike` so the library still builds alone. Otherwise headers only, pulled in through G2Alike's `types.h` and `globalVars.h`:
 `synthlibDefs.h`, `synthlibTypes.h`, `synthlibGlobals.h`, `synthlibQueue.h`, `geometry.h`, `floatingPanel.h` -
 mostly for GUI state the engine never touches. So there is no cut-down SynthLib build to make: v1 carries copies
 of those six headers, and a later step splits the engine's types from the editor's GUI state so they go.
