@@ -52,6 +52,7 @@ extern "C" {
 #include "voiceBudget.h"
 #include "waveModels.h"
 #include "nordSample.h"
+#include "samplerGrain.h"
 #include "samplerSmooth.h"
 #include "soundEngine.h"
 
@@ -239,7 +240,12 @@ static bool filter_param_map(tModuleType type, tFilterParams * map) {
 #define SAMPLER_PARAM_SPRAY          (17)  // notes §213f - kept in fmAmount, its amount in fltFmAmount
 #define SAMPLER_PARAM_SPRAY_MOD      (18)
 #define SAMPLER_IN_SPRAY             (7)
-#define SAMPLER_PARAM_STRETCH        (19) // notes §213g - 0 the grains, else a tSynthLibMaterial and one
+#define SAMPLER_PARAM_STRETCH        (19)    // notes §213g - 0 the grains, else a tSynthLibMaterial and one
+#define SAMPLER_STRETCH_CLOUD        (6)     // notes §213i
+#define SAMPLER_CLOUD_SCATTER        (0.25)  // notes §213i - of a grain either side, with Spray at 0
+#define SAMPLER_GRAIN_REACH_S        (0.015) // notes §213h
+#define SAMPLER_PARAM_DENSITY        (20)    // kept in oscNoiseWidth, and Width in oscNoiseWidthMod
+#define SAMPLER_PARAM_WIDTH          (21)
 #define ENV_PARAM_RELEASE            (4)
 #define ENV_PARAM_OUT_TYPE           (5)  // posStrMap: Pos, PosInv, Neg, NegInv, Bip, BipInv
 #define ENV_INPUT_GATE               (1)  // node input: 0 is the audio, 1 the Gate jack, 2 AM
@@ -6827,6 +6833,8 @@ static int32_t add_node(tSoundEngineParams * params, tModule * module, uint32_t 
             node->fmAmount                       = param_value(module, variation, SAMPLER_PARAM_SPRAY);
             node->fltFmAmount                    = param_value(module, variation, SAMPLER_PARAM_SPRAY_MOD);
             node->samplerStretch                 = (uint8_t)param_value(module, variation, SAMPLER_PARAM_STRETCH);
+            node->oscNoiseWidth                  = sampler_density(param_value(module, variation, SAMPLER_PARAM_DENSITY));
+            node->oscNoiseWidthMod               = param_value(module, variation, SAMPLER_PARAM_WIDTH) / 127.0;
             {
                 uint32_t samplersBefore = 0;   // notes §213b - this Sampler's grain bank
 
@@ -8272,6 +8280,8 @@ static bool params_differ(const tSoundEngineParams * a, const tSoundEngineParams
 #define SAMPLER_GRAIN_BANKS    (8)      // Samplers per slot that can change speed
 static _Atomic(tSamplerSmooth *) gSamplerSmoothBank[SOUND_ENGINE_MAX_ENGINES][SAMPLER_GRAIN_BANKS];
 #define gSamplerSmooth         (gSamplerSmoothBank[SE])
+static _Atomic(tSamplerCloud *) gSamplerCloudBank[SOUND_ENGINE_MAX_ENGINES][SAMPLER_GRAIN_BANKS];
+#define gSamplerCloud          (gSamplerCloudBank[SE])
 
 // notes §213g - what a smooth stretch needs, made before the audio thread hears of it
 static void samplers_prepare(SE_ARG, const tSoundEngineParams * params) {
@@ -8280,7 +8290,13 @@ static void samplers_prepare(SE_ARG, const tSoundEngineParams * params) {
 
         if (  (node->kind == eNodeSampler) && (node->samplerStretch > 0u) && (node->active == true)
            && (node->level[SAMPLER_LEVEL_GRAIN_BANK] < (double)SAMPLER_GRAIN_BANKS)) {
-            sampler_smooth_prepare(&gSamplerSmooth[(uint32_t)node->level[SAMPLER_LEVEL_GRAIN_BANK]], params->voiceCount, node->sample);
+            uint32_t bank = (uint32_t)node->level[SAMPLER_LEVEL_GRAIN_BANK];
+
+            if (node->samplerStretch == SAMPLER_STRETCH_CLOUD) {
+                sampler_cloud_prepare(&gSamplerCloud[bank]);
+            } else {
+                sampler_smooth_prepare(&gSamplerSmooth[bank], params->voiceCount, node->sample);
+            }
         }
     }
 }
@@ -15105,28 +15121,23 @@ typedef struct {
     double   offset[2];
     uint32_t seed;      // notes §213f - Spray's scatter
     uint32_t stretch;   // notes §213g - the Stretch that plays, the dial's own once it has faded out
+    double   alike;     // notes §213h - the two that overlap, 0..1
     double   smooth;    // how much of what is heard is the smooth stretch; below 0 for a note just begun
 } tSamplerGrain;
 static tSamplerGrain gSamplerGrainBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][SAMPLER_GRAIN_BANKS];
 #define gSamplerGrain    (gSamplerGrainBank[SE])
 
-// notes §213f - one cycle of the zone's recording, in its own samples: its rate over the frequency its root plays at
-static double sampler_cycle(const tNordZone * zone) {
-    return zone->sampleRate * exp2(zone->detune / 12.0) / (440.0 * exp2((zone->rootNote - 69.0) / 12.0));
-}
-
-// notes §213f - where a restarting grain reads from: Spray's scatter, then a whole number of cycles from where the
-// other grain is reading, so the two overlap in phase
-static double sampler_grain_start(tSamplerGrain * grain, uint32_t g, const tNordZone * zone, double scatter) {
-    double cycle = sampler_cycle(zone);
-    double other = grain->offset[1u - g];
-    double want  = 0.0;
+// notes §213f, §213h - where a restarting grain reads from, as an offset from the playhead: Spray's scatter, then the
+// place near it that joins best with where the other grain is reading
+static double sampler_grain_start(tSamplerGrain * grain, uint32_t g, const tGrainRead * read, double playhead, double scatter, double overlap) {
+    double want = playhead;
 
     if (scatter > 0.0) {
         grain->seed = (grain->seed * 1664525u) + 1013904223u;
-        want        = scatter * ((((double)(grain->seed >> 8) / 8388608.0) * 2.0) - 1.0);
+        want       += scatter * ((((double)(grain->seed >> 8) / 8388608.0) * 2.0) - 1.0);
     }
-    return (cycle >= 2.0) ? (other + (cycle * round((want - other) / cycle))) : want;
+    return sampler_grain_match(read, playhead + grain->offset[1u - g], want, fmin(0.5 * overlap, SAMPLER_GRAIN_REACH_S * read->zone->sampleRate),
+                               overlap, &grain->alike) - playhead;
 }
 
 // notes §213b - a position kept inside the zone: round the loop once it has been reached, or -1 past either end
@@ -15208,10 +15219,11 @@ static void sampler_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode *
             tSamplerGrain * grain = &gSamplerGrain[voice][(uint32_t)spec->level[SAMPLER_LEVEL_GRAIN_BANK]];
 
             grain->speed     = sampler_speed(sampler_mod_dial(spec->level[SAMPLER_LEVEL_SPEED], spec->level[SAMPLER_LEVEL_SPEED_MOD], mod->speed));
-            grain->phase     = 0.0;
+            grain->phase     = 0.5 * fmod(0.618034 * (double)voice, 1.0);   // notes §213h - no two voices' grains begin together
             grain->offset[0] = 0.0;
             grain->offset[1] = 0.0;
             grain->smooth    = -1.0;
+            grain->alike     = 1.0;
             grain->seed      = (voice * 2654435761u) ^ (uint32_t)gVoice[voice].trigger;
         }
         // notes §213 - a rebuild clears this state, and a voice whose key is already up would replay its
@@ -15249,6 +15261,7 @@ static void sampler_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode *
     double            rate    = exp2((note + mod->pitch - zone->rootNote + zone->detune) / 12.0) * (zone->sampleRate / gSampleRate);
     double            speed   = 1.0;
     tSamplerGrain *   grain   = NULL;
+    bool              cloudy  = false;   // notes §213i
 
     // notes §213b - Speed, smoothed; exactly Stop plays nothing and does nothing
     if (spec->level[SAMPLER_LEVEL_GRAIN_BANK] < (double)SAMPLER_GRAIN_BANKS) {
@@ -15259,12 +15272,14 @@ static void sampler_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode *
                        : grain->speed + ((target - grain->speed) / (SAMPLER_SPEED_SMOOTH_S * gSampleRate));
         speed        = grain->speed;
 
-        if (speed == 0.0) {
+        cloudy       = (spec->samplerStretch == SAMPLER_STRETCH_CLOUD) || ((grain->smooth > 0.0) && (grain->stretch == SAMPLER_STRETCH_CLOUD));
+
+        if ((speed == 0.0) && (cloudy == false)) {
             return;
         }
     }
     double            vel     = (1.0 - spec->level[SAMPLER_LEVEL_VEL]) + (spec->level[SAMPLER_LEVEL_VEL] * ((double)gVoice[voice].velocity / 127.0));
-    double            gain    = spec->gain * vel * zone->gain * (selfReleased ? state[5] : 1.0) * fmin(fabs(speed) / SAMPLER_STOP_FADE, 1.0);
+    double            gain    = spec->gain * vel * zone->gain * (selfReleased ? state[5] : 1.0) * (cloudy ? 1.0 : fmin(fabs(speed) / SAMPLER_STOP_FADE, 1.0));
 
     // notes §213a, §213b - Attack: a straight rise from the first sample played; then Decay falls 60 dB towards Sustain
     double            attack  = spec->level[SAMPLER_LEVEL_ATTACK] * gSampleRate;
@@ -15282,12 +15297,14 @@ static void sampler_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode *
     bool              inLoop  = (state[7] != 0.0);
     double            at      = sampler_wrap(zone, state[0], inLoop);
 
-    if (at < 0.0) {
+    if ((at < 0.0) && (cloudy == false)) {
         return;   // played off either end
     }
-    state[7]  = (inLoop || (at < state[0])) ? 1.0 : 0.0;
-    state[0]  = at;
 
+    if (at >= 0.0) {
+        state[7] = (inLoop || (at < state[0])) ? 1.0 : 0.0;
+        state[0] = at;
+    }
     bool              aligned = (grain == NULL) || ((grain->offset[0] == 0.0) && (grain->offset[1] == 0.0));
     // notes §213f - Spray, in the zone's samples either side of the playhead
     double            spray   = (grain == NULL) ? 0.0
@@ -15298,7 +15315,7 @@ static void sampler_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode *
 
     if (grain != NULL) {
         bool   begins = (grain->smooth < 0.0);
-        bool   wanted = (spec->samplerStretch > 0u) && (speed >= SAMPLER_STOP_FADE) && (speed != 1.0) && (spray <= 0.0);
+        bool   wanted = (spec->samplerStretch == SAMPLER_STRETCH_CLOUD) || ((spec->samplerStretch > 0u) && (speed >= SAMPLER_STOP_FADE) && (speed != 1.0) && (spray <= 0.0));
         double step   = 1.0 / (SAMPLER_SMOOTH_FADE_S * gSampleRate);
 
         if (grain->smooth <= 0.0) {
@@ -15307,7 +15324,28 @@ static void sampler_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode *
         wanted        = wanted && (grain->stretch == spec->samplerStretch);
         grain->smooth = begins ? (wanted ? 1.0 : 0.0) : wanted ? fmin(1.0, grain->smooth + step) : fmax(0.0, grain->smooth - step);
 
-        if (grain->stretch > 0u) {
+        if (grain->stretch == SAMPLER_STRETCH_CLOUD) {
+            tSamplerCloud * cloud = atomic_load_explicit(&gSamplerCloud[(uint32_t)spec->level[SAMPLER_LEVEL_GRAIN_BANK]], memory_order_acquire);
+
+            if (begins || (grain->smooth <= 0.0)) {
+                sampler_cloud_rest(cloud, voice, grain->seed);
+            }
+
+            if ((cloud != NULL) && (grain->smooth > 0.0)) {
+                double         length = sampler_grain_seconds(sampler_mod_dial(spec->shape, spec->shapeModAmount, mod->grain)) * gSampleRate;
+                tGrainRead     read   = {zone, state[7] != 0.0, (speed < 0.0) ? -1.0 : 1.0};
+                tCloudSettings set    = {
+                    .at      = at,                  .rate  = rate, .length = length, .scatter = spray + (SAMPLER_CLOUD_SCATTER * length * rate),
+                    .density = spec->oscNoiseWidth, .width = spec->oscNoiseWidthMod
+                };
+                double         l, r;
+
+                sampler_cloud_step(cloud, voice, &read, &set, &l, &r);
+                part   = grain->smooth;
+                *left  = l * part * gain;
+                *right = r * part * gain;
+            }
+        } else if (grain->stretch > 0u) {
             tSamplerSmooth * smooth = atomic_load_explicit(&gSamplerSmooth[(uint32_t)spec->level[SAMPLER_LEVEL_GRAIN_BANK]], memory_order_acquire);
             double           l = 0.0, r = 0.0;
 
@@ -15325,44 +15363,54 @@ static void sampler_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode *
     }
     double grains = (1.0 - part) * gain;
 
+    if (at < 0.0) {
+        return;
+    }
+
     if ((fabs(speed) == 1.0) && aligned && (spray <= 0.0)) {
         // notes §213b - x1 either way: both grains would read the playhead, so read it once
         *left  += sampler_read(zone, at, 0u) * grains;
         *right += sampler_read(zone, at, 1u) * grains;
     } else if ((grain != NULL) && (part < 1.0)) {
+        double     window = 0.5 - (0.5 * cos(2.0 * M_PI * grain->phase));
+        // notes §213h - the level two overlapping sounds have, by how alike they are
+        double     both   = grains / sqrt(1.0 - (2.0 * window * (1.0 - window) * (1.0 - grain->alike)));
+        tGrainRead read   = {zone, state[7] != 0.0, 1.0};
+
         for (uint32_t g = 0; g < 2u; g++) {
-            double phase = fmod(grain->phase + (0.5 * (double)g), 1.0);
-            double from  = sampler_wrap(zone, at + grain->offset[g], state[7] != 0.0);
+            double share = ((g == 0u) ? window : 1.0 - window) * both;
+            double l, r;
 
-            if (from >= 0.0) {
-                double window = 0.5 - (0.5 * cos(2.0 * M_PI * phase));
-
-                *left  += sampler_read(zone, from, 0u) * window * grains;
-                *right += sampler_read(zone, from, 1u) * window * grains;
-            }
+            sampler_grain_read(&read, at + grain->offset[g], &l, &r);
+            *left  += l * share;
+            *right += r * share;
         }
     }
 
     if (grain != NULL) {
-        double direction = (speed < 0.0) ? -1.0 : 1.0;
-        double before    = grain->phase;
+        double     direction = (speed < 0.0) ? -1.0 : 1.0;
+        double     before    = grain->phase;
 
         grain->offset[0] += rate * (direction - speed);
         grain->offset[1] += rate * (direction - speed);
         // notes §213d - both grains share the phase, so a moving Grain keeps the windows summing to one
-        grain->phase     += 1.0 / (sampler_grain_seconds(sampler_mod_dial(spec->shape, spec->shapeModAmount, mod->grain)) * gSampleRate);
+        double     length    = sampler_grain_seconds(sampler_mod_dial(spec->shape, spec->shapeModAmount, mod->grain)) * gSampleRate;
+        tGrainRead read      = {zone, state[7] != 0.0, direction};
+        double     next      = at + (speed * rate);
+
+        grain->phase     += 1.0 / length;
 
         // notes §213f - a grain starts again where its window is zero: in phase with the other, scattered by
         // Spray - or at the playhead itself at x1 with no Spray, so the plain read comes back
-        bool   plain     = (fabs(speed) == 1.0) && (spray <= 0.0);
+        bool       plain     = (fabs(speed) == 1.0) && (spray <= 0.0);
 
         if (grain->phase >= 1.0) {
             grain->phase    -= 1.0;
-            grain->offset[0] = plain ? 0.0 : sampler_grain_start(grain, 0u, zone, spray);
+            grain->offset[0] = plain ? 0.0 : sampler_grain_start(grain, 0u, &read, next, spray, 0.5 * length * rate);
         }
 
         if ((before < 0.5) && (grain->phase >= 0.5)) {
-            grain->offset[1] = plain ? 0.0 : sampler_grain_start(grain, 1u, zone, spray);
+            grain->offset[1] = plain ? 0.0 : sampler_grain_start(grain, 1u, &read, next, spray, 0.5 * length * rate);
         }
     }
     state[0] += speed * rate;

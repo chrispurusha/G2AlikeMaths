@@ -47,6 +47,7 @@ typedef struct {
     double             was, round;   // the last frame asked for, and what the loop's rounds since the start add to it
     double             end;          // where the one that plays is bound, in frames of the loop written out
     double             length;       // samples it had to get there
+    double             wait;         // samples of the start still to be played as recorded, notes §213g
     double             in, inStep;   // how far the next has come in
 } tSmoothVoice;
 
@@ -162,7 +163,24 @@ static bool next_attack(const tNordZone * zone, const tNordZoneMap * map, double
     return false;
 }
 
-static void aim(tSmoothVoice * v, const tNordZoneMap * map, double pos, double speed, double rate) {
+static void set_off(tSmoothVoice * v, double pos, double speed) {
+    v->wait = 0.0;
+    synthlib_stretch_aim(v->stretch[v->turn], v->end, (v->end - pos) / speed);
+}
+
+// notes §213g - a stretch's first frames are its dearest, and the rest follow at even times: voices struck together each
+// wait a part of a frame of their own, 0, 1/2, 1/4, 3/4 .. of a quarter, which is as recorded in any case
+static double wait_of(uint32_t voice, double frame, double length) {
+    double part = 0.0;
+
+    for (uint32_t bit = 0; bit < 5u; bit++) {
+        part += ((voice >> bit) & 1u) ? 0.5 / (double)(1u << bit) : 0.0;
+    }
+
+    return part * fmin(0.25 * frame, 0.1 * length);
+}
+
+static void aim(tSmoothVoice * v, uint32_t voice, const tNordZoneMap * map, double pos, double speed, double rate, double sampleRate) {
     v->toAttack = next_attack(v->zone, map, pos, &v->end);
 
     if (!v->toAttack) {
@@ -170,10 +188,15 @@ static void aim(tSmoothVoice * v, const tNordZoneMap * map, double pos, double s
     }
     v->joining  = false;
     v->length   = (v->end - pos) / (speed * rate);
-    synthlib_stretch_aim(v->stretch[v->turn], v->end, (v->end - pos) / speed);
+    v->wait     = wait_of(voice, map->frame[v->material] * sampleRate, v->length);
+
+    if (v->wait < 1.0) {
+        set_off(v, pos, speed);
+    }
 }
 
-static void begin(tSmoothVoice * v, const tNordZone * zone, const tNordZoneMap * map, uint32_t material, double at, double speed, double rate) {
+static void begin(tSmoothVoice * v, uint32_t voice, const tNordZone * zone, const tNordZoneMap * map, uint32_t material, double at, double speed, double rate,
+                  double sampleRate) {
     tSynthLibSound sound = {
         .left  = zone->data,           .right  = (zone->channels == 2) ? zone->data + 1 : zone->data, .frames    = zone->length,    .rate    = zone->sampleRate,
         .frame = map->frame[material], .stride = (int)zone->channels,                                 .loopStart = zone->loopStart, .loopEnd = zone->looped ? zone->loopEnd : 0
@@ -186,7 +209,7 @@ static void begin(tSmoothVoice * v, const tNordZone * zone, const tNordZoneMap *
     v->round    = 0.0;
     v->on       = true;
     synthlib_stretch_start(v->stretch[v->turn], at, at);
-    aim(v, map, at, speed, rate);
+    aim(v, voice, map, at, speed, rate, sampleRate);
 }
 
 bool sampler_smooth_read(tSamplerSmooth * smooth, uint32_t voice, const tNordZone * zone, uint32_t material, double at, double speed, double rate,
@@ -206,14 +229,20 @@ bool sampler_smooth_read(tSamplerSmooth * smooth, uint32_t voice, const tNordZon
     double               pos  = at + v->round;
 
     if (!v->on || (v->zone != zone) || (v->material != material) || (pos >= v->end + (JOIN_S * zone->sampleRate))) {
-        begin(v, zone, map, material, at, speed, rate);
+        begin(v, voice, zone, map, material, at, speed, rate, sampleRate);
         pos = at;
     } else if ((pos >= v->end) || (v->joining && (v->in >= 1.0))) {
         if (!v->joining) {   // nothing was on its way in: from here, then
             synthlib_stretch_start(v->stretch[1 - v->turn], pos, pos);
         }
         v->turn = 1 - v->turn;
-        aim(v, map, fmax(pos, v->end - 1.0), speed, rate);
+        aim(v, voice, map, fmax(pos, v->end - 1.0), speed, rate, sampleRate);
+    } else if (v->wait > 0.0) {
+        v->wait -= 1.0;
+
+        if (v->wait <= 0.0) {
+            set_off(v, pos, speed);
+        }
     }
     v->was = at;
 

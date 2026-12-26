@@ -706,6 +706,11 @@ double sampler_spray_seconds(double paramValue) {
     return v * v;
 }
 
+// sound-engine-notes §213i - grains at once
+double sampler_density(double paramValue) {
+    return 2.0 * pow(8.0, fmin(fmax(paramValue, 0.0), 127.0) / 127.0);
+}
+
 // sound-engine-notes §213d
 double sampler_grain_seconds(double paramValue) {
     return 0.005 * pow(100.0, fmin(fmax(paramValue, 0.0), 127.0) / 127.0);
