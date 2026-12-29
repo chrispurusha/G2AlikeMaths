@@ -27,6 +27,10 @@ extern "C" {
 #include <stdlib.h>
 #include <pthread.h>
 #include <time.h>
+#include <unistd.h>
+#if !defined (_WIN32)
+#include <sys/mman.h>
+#endif
 #if defined (__APPLE__)
 #include <dispatch/dispatch.h>
 #include <mach/mach.h>
@@ -1400,22 +1404,38 @@ typedef struct {
     uint32_t      backLeg[MAX_BACK_EDGES];
 } tSoundEngineParams;
 
-// notes §204 - one engine per slot: the slot a render or a routed note names, otherwise the selected one
-static _Thread_local int32_t         sEngineSlot                                     = -1;
+// notes §204, §244 - one engine per slot. What a render or a routed note names, -1 for the document's own: the engines (a
+// change of sound renders the ones it is leaving) and the slot. One struct, so a lookup is one thread-local access.
+typedef struct {
+    int32_t doc;
+    int32_t slot;
+} tEngineChoice;
+static _Thread_local tEngineChoice sEngine = {-1, -1};
+#define sEngineDoc     (sEngine.doc)
+#define sEngineSlot    (sEngine.slot)
 
 static inline uint32_t engine_current_slot(void) {
     return (sEngineSlot >= 0) ? (uint32_t)sEngineSlot : ((uint32_t)gSlot % MAX_SLOTS);
 }
 
+static inline uint32_t engine_current_doc(void) {
+    return (sEngineDoc >= 0) ? (uint32_t)sEngineDoc : atomic_load_explicit(&gDoc->engineIndex, memory_order_relaxed);
+}
+
+static inline uint32_t engine_current(void) {
+    const tEngineChoice now = sEngine;
+
+    if ((now.doc >= 0) && (now.slot >= 0)) {
+        return ((uint32_t)now.doc * MAX_SLOTS) + (uint32_t)now.slot;
+    }
+    return (engine_current_doc() * MAX_SLOTS) + engine_current_slot();
+}
+
 // notes §23
-#ifdef SYNTHLIB_PLUGIN_BUILD
-#define ENGINE_DOC    (gDoc->engineIndex)
-#else
-#define ENGINE_DOC    (0u)
-#endif
+#define ENGINE_DOC    (engine_current_doc())
 #define SE            (tEngineIdx)
 #define SE_ARG        const uint32_t tEngineIdx    // notes §221 - handed down where a lookup per call costs too much
-#define SE_LOCAL      const uint32_t tEngineIdx                                      = (ENGINE_DOC * MAX_SLOTS) + engine_current_slot()
+#define SE_LOCAL      const uint32_t tEngineIdx                                      = engine_current()
 
 // The reverb type each engine last laid its delay lines out for - see the reverb's reset.
 static uint32_t sLastTypeBank[SOUND_ENGINE_MAX_ENGINES] = {[(0) ... SOUND_ENGINE_MAX_ENGINES - 1] = UINT32_MAX};
@@ -1763,11 +1783,33 @@ typedef struct {
 } tHostClock;
 static tHostClock           gHostClockBank[SOUND_ENGINE_MAX_ENGINES / MAX_SLOTS];
 
+// notes §244 - what a sound being left goes on reading, once the document holds another
+typedef struct {
+    bool     on;
+    bool     clockRunning;
+    bool     restLive;       // it can sound with no key held, so it would never end by itself
+    uint32_t slots;          // a bit per slot that plays
+    uint32_t bpm;
+} tLeavingSound;
+static tLeavingSound        gLeavingBank[SOUND_ENGINE_MAX_ENGINES / MAX_SLOTS];
+
+static uint32_t engine_own_bpm(void) {
+    const tLeavingSound * left = &gLeavingBank[ENGINE_DOC];
+
+    return left->on ? left->bpm : gGlobalSettings.masterClock;
+}
+
+static bool engine_own_clock_running(void) {
+    const tLeavingSound * left = &gLeavingBank[ENGINE_DOC];
+
+    return left->on ? left->clockRunning : (gGlobalSettings.masterClockRunning != 0);
+}
+
 // notes §200 - the tempo every Clk-synced module and a Master-sourced ClkGen follow: the G2's master clock, or a
 // plug-in host's tempo (§228)
 static double engine_master_bpm(void) {
     const tHostClock * host = &gHostClockBank[ENGINE_DOC];
-    uint32_t           bpm  = gGlobalSettings.masterClock;
+    uint32_t           bpm  = engine_own_bpm();
 
     if (host->valid && host->tempoValid) {
         return fmin((double)MASTER_CLOCK_BPM_MAX, fmax((double)MASTER_CLOCK_BPM_MIN, host->bpm));
@@ -1779,12 +1821,12 @@ static double engine_master_bpm(void) {
 // plug-in host, whether its transport plays (§228)
 static bool engine_master_running(void) {
     const tHostClock * host = &gHostClockBank[ENGINE_DOC];
-    uint32_t           bpm  = gGlobalSettings.masterClock;
+    uint32_t           bpm  = engine_own_bpm();
 
     if (host->valid) {
         return host->playing;
     }
-    return ((bpm >= MASTER_CLOCK_BPM_MIN) && (bpm <= MASTER_CLOCK_BPM_MAX)) ? (gGlobalSettings.masterClockRunning != 0) : true;
+    return ((bpm >= MASTER_CLOCK_BPM_MIN) && (bpm <= MASTER_CLOCK_BPM_MAX)) ? engine_own_clock_running() : true;
 }
 
 // notes §228 - the calling document's host clock, for the block about to render
@@ -1928,6 +1970,7 @@ typedef struct {
     uint32_t         taken;         // audio thread only, from here down
     bool             holding;
     double           quietFrames;   // since a slot's graph last changed while holding
+    _Atomic bool     complete;      // notes §244 - every slot's graph is already there: no settling
 } tPerfStart;
 static tPerfStart             gPerfStartBank[SOUND_ENGINE_MAX_ENGINES / MAX_SLOTS];
 static bool                   gPerfResetBank[SOUND_ENGINE_MAX_ENGINES];
@@ -3154,6 +3197,7 @@ static void start_hosted_one(double sampleRate) {
    } while (0)
 
 void sound_engine_set_sample_rate(double sampleRate) {
+    sound_engine_change_drop();
     FOR_EACH_SLOT_ENGINE(set_sample_rate_one(sampleRate));
 }
 
@@ -3209,6 +3253,8 @@ void sound_engine_start_hosted(double sampleRate) {
 }
 
 void sound_engine_stop_hosted(void) {
+    sound_engine_change_drop();
+    atomic_store(&gDoc->engineChange.rendering, false);
     FOR_EACH_SLOT_ENGINE(set_active_one(false));
 }
 
@@ -3236,6 +3282,8 @@ void sound_engine_stop(void) {
     // that render should already be seeing inactive engines.
     FOR_EACH_SLOT_ENGINE(set_active_one(false));
     audio_output_stop();
+    sound_engine_change_drop();   // notes §244
+    atomic_store(&gDoc->engineChange.rendering, false);
 }
 
 // notes §204 - a note the input takes as the keyboard plays the keyboard's slots; one on another channel,
@@ -17395,6 +17443,7 @@ typedef struct {
     _Atomic uint64_t           consumed;
     // the job, written before `go` is signalled and left alone until `busy` clears
     tG2Document *              doc;
+    int32_t                    engineDoc;  // notes §244
     int32_t                    slot;
     const tSoundEngineParams * params;
     tStageCtx                  ctx;
@@ -17612,6 +17661,7 @@ static void * split_worker(void * arg) {
     for ( ; ;) {
         split_sem_wait(sp->go);
         gDoc        = sp->doc;   // the engine's document, and with it the engine's banks
+        sEngineDoc  = sp->engineDoc;
         sEngineSlot = sp->slot;
 
         // notes §208 - scheduled for the block it is actually given, beside the device's own thread
@@ -17698,6 +17748,7 @@ static bool reset_node_state_off_callback(SE_ARG, uint64_t topology) {
     sp->resetTopology = topology;
     sp->resetAsked++;
     sp->doc           = gDoc;
+    sp->engineDoc     = (int32_t)ENGINE_DOC;
     sp->slot          = (int32_t)engine_current_slot();
     sp->count         = 0u;
     atomic_store_explicit(&sp->busy, true, memory_order_release);
@@ -18113,12 +18164,13 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
     uint32_t steps  = graph_steps(tEngineIdx, frameCount); // notes §240 - none in a call of one sample between two
 
     if ((split == true) && (splitMode == eSplitThreaded) && (steps > 0u)) {
-        sp->resetJob = false;
-        sp->doc      = gDoc;
-        sp->slot     = (int32_t)engine_current_slot();
-        sp->params   = pp;
-        sp->ctx      = ctx;
-        sp->count    = steps;
+        sp->resetJob  = false;
+        sp->doc       = gDoc;
+        sp->engineDoc = (int32_t)ENGINE_DOC;
+        sp->slot      = (int32_t)engine_current_slot();
+        sp->params    = pp;
+        sp->ctx       = ctx;
+        sp->count     = steps;
         atomic_store_explicit(&sp->busy, true, memory_order_release);
         split_sem_signal(sp->go);
     }
@@ -18258,6 +18310,11 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
 // notes §204 - as on the instrument, a slot plays only while it is active (its lower LED); the focused
 // one always is. An inactive slot still holds its patch but costs and sounds nothing.
 static bool slot_is_active(uint32_t slot) {
+    const tLeavingSound * left = &gLeavingBank[ENGINE_DOC];
+
+    if (left->on == true) {
+        return ((left->slots >> slot) & 1u) != 0u;
+    }
     return (slot == ((uint32_t)gSlot % MAX_SLOTS)) || (gGlobalSettings.slot[slot].enabled != 0u);
 }
 
@@ -18287,6 +18344,11 @@ static void render_slots(float * out, uint32_t frameCount, uint32_t channelCount
     // notes §222 - no slot has written a bus yet this block
     for (uint32_t e = ENGINE_DOC * MAX_SLOTS; e < ((ENGINE_DOC + 1u) * MAX_SLOTS); e++) {
         gBusOutLenBank[e] = 0u;
+    }
+
+    if ((count == 0u) && (gLeavingBank[ENGINE_DOC].on == true)) {
+        memset(out, 0, (size_t)frameCount * channelCount * sizeof(float));   // the selected slot is the new sound's
+        return;
     }
 
     if (count <= 1u) {
@@ -18402,8 +18464,9 @@ static void perf_start_before_block(void) {
         waiting = true;
     });
 
-    if ((waiting == false) && (ps->quietFrames >= (PERF_START_SETTLE_S * slot_device_rate()))) {
+    if ((waiting == false) && ((atomic_load(&ps->complete) == true) || (ps->quietFrames >= (PERF_START_SETTLE_S * slot_device_rate())))) {
         ps->holding = false;
+        atomic_store(&ps->complete, false);
     }
 }
 
@@ -18419,7 +18482,7 @@ void sound_engine_start_performance(void) {
     atomic_fetch_add(&gPerfStartBank[ENGINE_DOC].asked, 1u);
 }
 
-void sound_engine_render(float * out, uint32_t frameCount, uint32_t channelCount) {
+static void render_document(float * out, uint32_t frameCount, uint32_t channelCount) {
     static int32_t  shownSlot[SOUND_ENGINE_MAX_ENGINES / MAX_SLOTS] = {[(0) ... (SOUND_ENGINE_MAX_ENGINES / MAX_SLOTS) - 1] = -1};
     struct timespec started                                         = {0};
     struct timespec finished                                        = {0};
@@ -18463,166 +18526,271 @@ void sound_engine_render(float * out, uint32_t frameCount, uint32_t channelCount
 }
 #endif
 
-#ifdef SYNTHLIB_PLUGIN_BUILD
-
 // Every bank entry of the CURRENT engine back to its starting state, generated from the declarations
 // above so that no piece of engine state can be missed. A claimed engine may have been an earlier
 // instance's, and its delay lines would otherwise play that instance's tail into this one.
+// notes §244 - a big buffer back to zeros by handing its pages back, not by writing them
+static void zero_big(void * at, size_t size) {
+#if defined (_WIN32)
+    memset(at, 0, size);
+#else
+    size_t    page  = (size_t)sysconf(_SC_PAGESIZE);
+    uintptr_t from  = (uintptr_t)at;
+    uintptr_t first = (from + (page - 1u)) & ~(uintptr_t)(page - 1u);
+    uintptr_t last  = (from + size) & ~(uintptr_t)(page - 1u);
+
+    if (last <= first) {
+        memset(at, 0, size);
+        return;
+    }
+    memset(at, 0, first - from);
+    memset((void *)last, 0, (from + size) - last);
+
+    if (mmap((void *)first, last - first, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED) {
+        memset((void *)first, 0, last - first);
+    }
+#endif
+}
+
+#define ZERO_BY_PAGES    (65536u)
+
+static void zero_state(void * at, size_t size) {
+    if (size >= ZERO_BY_PAGES) {
+        zero_big(at, size);
+    } else {
+        memset(at, 0, size);
+    }
+}
+
 static void engine_reset_state(void) {
     SE_LOCAL;
 
-    memset(&gParams, 0, sizeof(gParams));
-    memset(&gNoiseSeed, 0, sizeof(gNoiseSeed));     // reseeded by reset_node_state()
-    memset(&gNoiseLp, 0, sizeof(gNoiseLp));
-    memset(&gParamsSeq, 0, sizeof(gParamsSeq));
-    memset(&gParamsWriteMutex, 0, sizeof(gParamsWriteMutex));
-    memset(&gNoteQueue, 0, sizeof(gNoteQueue));
-    memset(&gNoteWrite, 0, sizeof(gNoteWrite));
-    memset(&gNoteRead, 0, sizeof(gNoteRead));
-    memset(&gArp, 0, sizeof(gArp));
-    memset(&gActive, 0, sizeof(gActive));
-    memset(&gMorphMilli, 0, sizeof(gMorphMilli));
-    memset(&gMorphPeakMilli, 0, sizeof(gMorphPeakMilli));
-    memset(&gMetersDirty, 0, sizeof(gMetersDirty));
-    memset(&gModuleMeter, 0, sizeof(gModuleMeter));
-    memset(&gModuleLed, 0, sizeof(gModuleLed));
-    memset(&gMeterEnv, 0, sizeof(gMeterEnv));
-    memset(&gMeterLatch, 0, sizeof(gMeterLatch));
-    memset(&gMeterPollLeft, 0, sizeof(gMeterPollLeft));
-    memset(&gMeterHeld, 0, sizeof(gMeterHeld));
-    memset(&gMeterClipPolls, 0, sizeof(gMeterClipPolls));
-    memset(&gMeterTopPolls, 0, sizeof(gMeterTopPolls));
-    memset(&gSignalMeter, 0, sizeof(gSignalMeter));
-    memset(&gSignalPollLeft, 0, sizeof(gSignalPollLeft));
-    memset(&gSignalAsked, 0, sizeof(gSignalAsked));
-    memset((void *)&gOutputMeter, 0, sizeof(gOutputMeter));
-    memset(&gOutputGainMilli, 0, sizeof(gOutputGainMilli));
-    memset(&gBendMilli, 0, sizeof(gBendMilli));
-    memset(&gPeakMilli, 0, sizeof(gPeakMilli));
-    memset(&gRawPeakMilli, 0, sizeof(gRawPeakMilli));
-    memset(&gStatus, 0, sizeof(gStatus));
-    memset(&gPlayingCount, 0, sizeof(gPlayingCount));
-    memset(&gDeviceRate, 0, sizeof(gDeviceRate));
-    memset(&gSampleRateBank[SE], 0, sizeof(gSampleRateBank[SE]));
-    memset(&gVoice, 0, sizeof(gVoice));
-    memset(&gVoiceClock, 0, sizeof(gVoiceClock));
-    memset(&gEngineVoices, 0, sizeof(gEngineVoices));
-    memset(&gEngineLegato, 0, sizeof(gEngineLegato));
-    memset(&gEngineMono, 0, sizeof(gEngineMono));
-    memset(&gKeyHeld, 0, sizeof(gKeyHeld));
-    memset(&gLoadPercent, 0, sizeof(gLoadPercent));
-    memset(&gVibratoPhase, 0, sizeof(gVibratoPhase));
-    memset(&gLastGoodParams, 0, sizeof(gLastGoodParams));
+    zero_state(&gVoiceMorphs, sizeof(gVoiceMorphs));
+    zero_state(&gVoiceMorphsAudio, sizeof(gVoiceMorphsAudio));
+    zero_state(&gDelayLine, sizeof(gDelayLine));
+    zero_state(&gChorusLine, sizeof(gChorusLine));
+    zero_state(&gFxBuf, sizeof(gFxBuf));
+    zero_state(&gString, sizeof(gString));
+    zero_state(&gCombLine, sizeof(gCombLine));
+    zero_state(&gParams, sizeof(gParams));
+    zero_state(&gNoiseSeed, sizeof(gNoiseSeed));     // reseeded by reset_node_state()
+    zero_state(&gNoiseLp, sizeof(gNoiseLp));
+    zero_state(&gParamsSeq, sizeof(gParamsSeq));
+    zero_state(&gParamsWriteMutex, sizeof(gParamsWriteMutex));
+    zero_state(&gNoteQueue, sizeof(gNoteQueue));
+    zero_state(&gNoteWrite, sizeof(gNoteWrite));
+    zero_state(&gNoteRead, sizeof(gNoteRead));
+    zero_state(&gArp, sizeof(gArp));
+    zero_state(&gActive, sizeof(gActive));
+    zero_state(&gMorphMilli, sizeof(gMorphMilli));
+    zero_state(&gMorphPeakMilli, sizeof(gMorphPeakMilli));
+    zero_state(&gMetersDirty, sizeof(gMetersDirty));
+    zero_state(&gModuleMeter, sizeof(gModuleMeter));
+    zero_state(&gModuleLed, sizeof(gModuleLed));
+    zero_state(&gMeterEnv, sizeof(gMeterEnv));
+    zero_state(&gMeterLatch, sizeof(gMeterLatch));
+    zero_state(&gMeterPollLeft, sizeof(gMeterPollLeft));
+    zero_state(&gMeterHeld, sizeof(gMeterHeld));
+    zero_state(&gMeterClipPolls, sizeof(gMeterClipPolls));
+    zero_state(&gMeterTopPolls, sizeof(gMeterTopPolls));
+    zero_state(&gSignalMeter, sizeof(gSignalMeter));
+    zero_state(&gSignalPollLeft, sizeof(gSignalPollLeft));
+    zero_state(&gSignalAsked, sizeof(gSignalAsked));
+    zero_state((void *)&gOutputMeter, sizeof(gOutputMeter));
+    zero_state(&gOutputGainMilli, sizeof(gOutputGainMilli));
+    zero_state(&gBendMilli, sizeof(gBendMilli));
+    zero_state(&gPeakMilli, sizeof(gPeakMilli));
+    zero_state(&gRawPeakMilli, sizeof(gRawPeakMilli));
+    zero_state(&gStatus, sizeof(gStatus));
+    zero_state(&gPlayingCount, sizeof(gPlayingCount));
+    zero_state(&gDeviceRate, sizeof(gDeviceRate));
+    zero_state(&gSampleRateBank[SE], sizeof(gSampleRateBank[SE]));
+    zero_state(&gVoice, sizeof(gVoice));
+    zero_state(&gVoiceClock, sizeof(gVoiceClock));
+    zero_state(&gEngineVoices, sizeof(gEngineVoices));
+    zero_state(&gEngineLegato, sizeof(gEngineLegato));
+    zero_state(&gEngineMono, sizeof(gEngineMono));
+    zero_state(&gKeyHeld, sizeof(gKeyHeld));
+    zero_state(&gLoadPercent, sizeof(gLoadPercent));
+    zero_state(&gVibratoPhase, sizeof(gVibratoPhase));
+    zero_state(&gLastGoodParams, sizeof(gLastGoodParams));
     gLastGoodSeq                = 0;
-    memset(&gSeenTopology, 0, sizeof(gSeenTopology));
-    memset(&gOutDecimate, 0, sizeof(gOutDecimate));
-    memset(&gOutHistory, 0, sizeof(gOutHistory));
-    memset(&gOutHistoryPos, 0, sizeof(gOutHistoryPos));
-    memset(&gOutCoupling, 0, sizeof(gOutCoupling));
-    memset(&gInHistory, 0, sizeof(gInHistory));
-    memset(&gInHistoryPos, 0, sizeof(gInHistoryPos));
-    memset(&gInBlockLen, 0, sizeof(gInBlockLen));
+    zero_state(&gSeenTopology, sizeof(gSeenTopology));
+    zero_state(&gOutDecimate, sizeof(gOutDecimate));
+    zero_state(&gOutHistory, sizeof(gOutHistory));
+    zero_state(&gOutHistoryPos, sizeof(gOutHistoryPos));
+    zero_state(&gOutCoupling, sizeof(gOutCoupling));
+    zero_state(&gInHistory, sizeof(gInHistory));
+    zero_state(&gInHistoryPos, sizeof(gInHistoryPos));
+    zero_state(&gInBlockLen, sizeof(gInBlockLen));
     gGraphDivide                = 1u;
     gGraphFrameBank[ENGINE_DOC] = 0u;
-    memset(&gDacState, 0, sizeof(gDacState));
-    memset(&gDacStateOut, 0, sizeof(gDacStateOut));
+    zero_state(&gDacState, sizeof(gDacState));
+    zero_state(&gDacStateOut, sizeof(gDacStateOut));
     gDacCoefRate                = 0.0;
-    memset(&gOscDecimate, 0, sizeof(gOscDecimate));
-    memset(&gOscHistory, 0, sizeof(gOscHistory));
-    memset(&gOscHistoryPos, 0, sizeof(gOscHistoryPos));
-    memset(&gPhase, 0, sizeof(gPhase));
-    memset(&gLfoLastPhase, 0, sizeof(gLfoLastPhase));
-    memset(&gLfoHeld, 0, sizeof(gLfoHeld));
-    memset(&gLfoSlope, 0, sizeof(gLfoSlope));
-    memset(&gLfoSeed, 0, sizeof(gLfoSeed));
-    memset(&gLfoStep, 0, sizeof(gLfoStep));
-    memset(&gLadder, 0, sizeof(gLadder));
-    memset(&gDelayLine, 0, sizeof(gDelayLine));
-    memset(&gDelayWrite, 0, sizeof(gDelayWrite));
-    memset(&gDelayDamp, 0, sizeof(gDelayDamp));
-    memset(&gDelayHp, 0, sizeof(gDelayHp));
-    memset(&gDelayHpB, 0, sizeof(gDelayHpB));
-    memset(&gDelayFb, 0, sizeof(gDelayFb));
-    memset(&gDelayMod, 0, sizeof(gDelayMod));
-    memset(&gChorusLine, 0, sizeof(gChorusLine));
-    memset(&gChorusWrite, 0, sizeof(gChorusWrite));
-    memset(&gChorusPhase, 0, sizeof(gChorusPhase));
-    memset(&gChorusTrim, 0, sizeof(gChorusTrim));
-    memset(&gChorusTick, 0, sizeof(gChorusTick));
-    memset(&gPulseCount, 0, sizeof(gPulseCount));
-    memset(&gPulsePrev, 0, sizeof(gPulsePrev));
-    memset(&gCompEnv, 0, sizeof(gCompEnv));
-    memset(&gCompGr, 0, sizeof(gCompGr));
-    memset(&gCompLim, 0, sizeof(gCompLim));
-    memset(&gRvRing, 0, sizeof(gRvRing));
-    memset(&gRvCur, 0, sizeof(gRvCur));
-    memset(&gRvPhase, 0, sizeof(gRvPhase));
-    memset(&gEnvLevel, 0, sizeof(gEnvLevel));
-    memset(&gEnvQ, 0, sizeof(gEnvQ));
-    memset(&gEnvTick, 0, sizeof(gEnvTick));
-    memset(&gSmoothShape, 0, sizeof(gSmoothShape));
-    memset(&gSmoothCutoff, 0, sizeof(gSmoothCutoff));
-    memset(&gSmoothRes, 0, sizeof(gSmoothRes));
-    memset(&gSmoothGain, 0, sizeof(gSmoothGain));
-    memset(&gSmoothLevel, 0, sizeof(gSmoothLevel));
-    memset(&gSmoothedShape, 0, sizeof(gSmoothedShape));
-    memset(&gSmoothedCutoff, 0, sizeof(gSmoothedCutoff));
-    memset(&gSmoothedRes, 0, sizeof(gSmoothedRes));
-    memset(&gSmoothedGain, 0, sizeof(gSmoothedGain));
-    memset(&gSmoothedLevel, 0, sizeof(gSmoothedLevel));
-    memset(&gSmoothPrimed, 0, sizeof(gSmoothPrimed));
-    memset(&gEnvStage, 0, sizeof(gEnvStage));
-    memset(&gEnvTrigger, 0, sizeof(gEnvTrigger));
-    memset(&gEnvGateWas, 0, sizeof(gEnvGateWas));
-    memset(&gVoiceMorphs, 0, sizeof(gVoiceMorphs));
-    memset(&gVoiceMorphsSeq, 0, sizeof(gVoiceMorphsSeq));
-    memset(&gVoiceMorphsAudio, 0, sizeof(gVoiceMorphsAudio));
-    memset(&gVoiceMorphsSeen, 0, sizeof(gVoiceMorphsSeen));
-    memset(&gVoiceMorphsUsable, 0, sizeof(gVoiceMorphsUsable));
-    memset(&gLastRow, 0, sizeof(gLastRow));
-    memset(&gFxRow, 0, sizeof(gFxRow));
-    memset(&gBuildSerial, 0, sizeof(gBuildSerial));
-    memset(&gAxisProbe, 0, sizeof(gAxisProbe));
-    memset(&gSustainPedal, 0, sizeof(gSustainPedal));
-    memset(&gSustainSeen, 0, sizeof(gSustainSeen));
+    zero_state(&gOscDecimate, sizeof(gOscDecimate));
+    zero_state(&gOscHistory, sizeof(gOscHistory));
+    zero_state(&gOscHistoryPos, sizeof(gOscHistoryPos));
+    zero_state(&gPhase, sizeof(gPhase));
+    zero_state(&gLfoLastPhase, sizeof(gLfoLastPhase));
+    zero_state(&gLfoHeld, sizeof(gLfoHeld));
+    zero_state(&gLfoSlope, sizeof(gLfoSlope));
+    zero_state(&gLfoSeed, sizeof(gLfoSeed));
+    zero_state(&gLfoStep, sizeof(gLfoStep));
+    zero_state(&gLadder, sizeof(gLadder));
+    zero_state(&gDelayWrite, sizeof(gDelayWrite));
+    zero_state(&gDelayDamp, sizeof(gDelayDamp));
+    zero_state(&gDelayHp, sizeof(gDelayHp));
+    zero_state(&gDelayHpB, sizeof(gDelayHpB));
+    zero_state(&gDelayFb, sizeof(gDelayFb));
+    zero_state(&gDelayMod, sizeof(gDelayMod));
+    zero_state(&gChorusWrite, sizeof(gChorusWrite));
+    zero_state(&gChorusPhase, sizeof(gChorusPhase));
+    zero_state(&gChorusTrim, sizeof(gChorusTrim));
+    zero_state(&gChorusTick, sizeof(gChorusTick));
+    zero_state(&gPulseCount, sizeof(gPulseCount));
+    zero_state(&gPulsePrev, sizeof(gPulsePrev));
+    zero_state(&gCompEnv, sizeof(gCompEnv));
+    zero_state(&gCompGr, sizeof(gCompGr));
+    zero_state(&gCompLim, sizeof(gCompLim));
+    zero_state(&gRvRing, sizeof(gRvRing));
+    zero_state(&gRvCur, sizeof(gRvCur));
+    zero_state(&gRvPhase, sizeof(gRvPhase));
+    zero_state(&gEnvLevel, sizeof(gEnvLevel));
+    zero_state(&gEnvQ, sizeof(gEnvQ));
+    zero_state(&gEnvTick, sizeof(gEnvTick));
+    zero_state(&gSmoothShape, sizeof(gSmoothShape));
+    zero_state(&gSmoothCutoff, sizeof(gSmoothCutoff));
+    zero_state(&gSmoothRes, sizeof(gSmoothRes));
+    zero_state(&gSmoothGain, sizeof(gSmoothGain));
+    zero_state(&gSmoothLevel, sizeof(gSmoothLevel));
+    zero_state(&gSmoothedShape, sizeof(gSmoothedShape));
+    zero_state(&gSmoothedCutoff, sizeof(gSmoothedCutoff));
+    zero_state(&gSmoothedRes, sizeof(gSmoothedRes));
+    zero_state(&gSmoothedGain, sizeof(gSmoothedGain));
+    zero_state(&gSmoothedLevel, sizeof(gSmoothedLevel));
+    zero_state(&gSmoothPrimed, sizeof(gSmoothPrimed));
+    zero_state(&gEnvStage, sizeof(gEnvStage));
+    zero_state(&gEnvTrigger, sizeof(gEnvTrigger));
+    zero_state(&gEnvGateWas, sizeof(gEnvGateWas));
+    zero_state(&gVoiceMorphsSeq, sizeof(gVoiceMorphsSeq));
+    zero_state(&gVoiceMorphsSeen, sizeof(gVoiceMorphsSeen));
+    zero_state(&gVoiceMorphsUsable, sizeof(gVoiceMorphsUsable));
+    zero_state(&gLastRow, sizeof(gLastRow));
+    zero_state(&gFxRow, sizeof(gFxRow));
+    zero_state(&gBuildSerial, sizeof(gBuildSerial));
+    zero_state(&gAxisProbe, sizeof(gAxisProbe));
+    zero_state(&gSustainPedal, sizeof(gSustainPedal));
+    zero_state(&gSustainSeen, sizeof(gSustainSeen));
+    // notes §244 - what an engine used again for another sound must not keep
+    zero_state((void *)&gBusOutBank[SE], sizeof(gBusOutBank[SE]));
+    zero_state((void *)&gBusOutLenBank[SE], sizeof(gBusOutLenBank[SE]));
+    zero_state((void *)&gDacCoefBank[SE], sizeof(gDacCoefBank[SE]));
+    zero_state((void *)&gDeviceLevelBank[SE], sizeof(gDeviceLevelBank[SE]));
+    zero_state((void *)&gDevicePrimedBank[SE], sizeof(gDevicePrimedBank[SE]));
+    zero_state((void *)&gDeviceTickBank[SE], sizeof(gDeviceTickBank[SE]));
+    zero_state((void *)&gEconomyBank[SE], sizeof(gEconomyBank[SE]));
+    zero_state((void *)&gEconomyAppliedBank[SE], sizeof(gEconomyAppliedBank[SE]));
+    zero_state((void *)&gEconomyResetBank[SE], sizeof(gEconomyResetBank[SE]));
+    zero_state((void *)&gFixedPointBank[SE], sizeof(gFixedPointBank[SE]));
+    zero_state((void *)&gHasChainBank[SE], sizeof(gHasChainBank[SE]));
+    zero_state((void *)&gInBlockBank[SE], sizeof(gInBlockBank[SE]));
+    zero_state((void *)&gInPosFxBank[SE], sizeof(gInPosFxBank[SE]));
+    zero_state((void *)&gInPosVoiceBank[SE], sizeof(gInPosVoiceBank[SE]));
+    zero_state((void *)&gKeyMorphShiftBank[SE], sizeof(gKeyMorphShiftBank[SE]));
+    zero_state((void *)&gKeyReleaseVelocityBank[SE], sizeof(gKeyReleaseVelocityBank[SE]));
+    zero_state((void *)&gKeyVelocityBank[SE], sizeof(gKeyVelocityBank[SE]));
+    zero_state((void *)&gMergedBuildBank[SE], sizeof(gMergedBuildBank[SE]));
+    zero_state((void *)&gMergedLastBank[SE], sizeof(gMergedLastBank[SE]));
+    zero_state((void *)&gMergedLastOpsBank[SE], sizeof(gMergedLastOpsBank[SE]));
+    zero_state((void *)&gMergedNodeBank[SE], sizeof(gMergedNodeBank[SE]));
+    zero_state((void *)&gMergedOpsBank[SE], sizeof(gMergedOpsBank[SE]));
+    zero_state((void *)&gMeterVoiceBank[SE], sizeof(gMeterVoiceBank[SE]));
+    zero_state((void *)&gMidiCcCountBank[SE], sizeof(gMidiCcCountBank[SE]));
+    zero_state((void *)&gMidiCcValueBank[SE], sizeof(gMidiCcValueBank[SE]));
+    zero_state((void *)&gMidiNoteRelBank[SE], sizeof(gMidiNoteRelBank[SE]));
+    zero_state((void *)&gMidiNoteVelBank[SE], sizeof(gMidiNoteVelBank[SE]));
+    zero_state((void *)&gNanModuleBank[SE], sizeof(gNanModuleBank[SE]));
+    zero_state((void *)&gNanRepairsBank[SE], sizeof(gNanRepairsBank[SE]));
+    zero_state((void *)&gNanSeenBank[SE], sizeof(gNanSeenBank[SE]));
+    zero_state((void *)&gOfflineBank[SE], sizeof(gOfflineBank[SE]));
+    zero_state((void *)&gOutCouplingPoleBank[SE], sizeof(gOutCouplingPoleBank[SE]));
+    zero_state((void *)&gOutCouplingRateBank[SE], sizeof(gOutCouplingRateBank[SE]));
+    zero_state((void *)&gPerfResetBank[SE], sizeof(gPerfResetBank[SE]));
+    zero_state((void *)&gReadsBusBank[SE], sizeof(gReadsBusBank[SE]));
+    zero_state((void *)&gSamplerGrainBank[SE], sizeof(gSamplerGrainBank[SE]));
+    zero_state((void *)&gSlotGainRateBank[SE], sizeof(gSlotGainRateBank[SE]));
+    zero_state((void *)&gSlotGainStepBank[SE], sizeof(gSlotGainStepBank[SE]));
+    zero_state((void *)&gSplitFxAtBank[SE], sizeof(gSplitFxAtBank[SE]));
+    zero_state((void *)&gSplitModeBank[SE], sizeof(gSplitModeBank[SE]));
+    zero_state((void *)&gSplitProducingBank[SE], sizeof(gSplitProducingBank[SE]));
+    zero_state((void *)&gSplitVoiceAtBank[SE], sizeof(gSplitVoiceAtBank[SE]));
+    zero_state((void *)&gStickMorphReadBank[SE], sizeof(gStickMorphReadBank[SE]));
+    zero_state((void *)&gStoredNoteSeenBank[SE], sizeof(gStoredNoteSeenBank[SE]));
+    zero_state((void *)&gVoicesFreeBank[SE], sizeof(gVoicesFreeBank[SE]));
+    gLastKey             = (int32_t)KEYBOARD_PITCH_ZERO;
+    gSlotGainNow         = -1.0;
+    gOutPairsLive        = 2u;
+    gOversample          = ENGINE_OVERSAMPLE;
+    gOscOversample       = 4 / ENGINE_OVERSAMPLE;
+    gVariationRequest    = -1;
+    gSplit.primed        = false;
+    gSplit.resetTopology = 0u;
     pthread_mutex_init(&gParamsWriteMutex, NULL);
-    gOutputGainMilli    = 1000;
-    gStatus             = eStatusOff;
-    gDeviceRate         = 48000.0;
-    gSampleRateBank[SE] = 96000.0;
-    gEngineVoices       = 1;
-    sLastTypeBank[SE]   = UINT32_MAX;  // no layout yet: the first call resets
-    gDroneMode          = true;
-    gDroneSeen          = 1u;
-    gDacEmulation       = true;
+    gOutputGainMilli     = 1000;
+    gStatus              = eStatusOff;
+    gDeviceRate          = 48000.0;
+    gSampleRateBank[SE]  = 96000.0;
+    gEngineVoices        = 1;
+    sLastTypeBank[SE]    = UINT32_MAX; // no layout yet: the first call resets
+    gDroneMode           = true;
+    gDroneSeen           = 1u;
+    gDacEmulation        = true;
 }
-#endif
 
 // ── Engines for documents ───────────────────────────────────────────────────────────────────────
 
-#ifdef SYNTHLIB_PLUGIN_BUILD
-static _Atomic bool gEngineClaimed[SOUND_ENGINE_MAX_ENGINES / MAX_SLOTS];   // one per document
+#define ENGINE_DOCS    (SOUND_ENGINE_MAX_ENGINES / MAX_SLOTS)
+
+static _Atomic bool gEngineClaimed[ENGINE_DOCS];
+
+// The calls below on engines other than the document's own
+#define ON_ENGINES_OF(index, ...)         \
+   do {                                   \
+       int32_t engineDocWas = sEngineDoc; \
+       sEngineDoc = (int32_t)(index);     \
+       __VA_ARGS__;                       \
+       sEngineDoc = engineDocWas;         \
+   } while (0)
+
+static bool engines_claim(uint32_t * index) {
+#ifndef SYNTHLIB_PLUGIN_BUILD
+    atomic_store(&gEngineClaimed[0], gDoc->engineIndex == 0u);   // the application's document has them from the start
 #endif
 
-bool sound_engine_attach(void) {
-#ifdef SYNTHLIB_PLUGIN_BUILD
-    for (uint32_t i = 0; i < (SOUND_ENGINE_MAX_ENGINES / MAX_SLOTS); i++) {
+    for (uint32_t i = 0; i < ENGINE_DOCS; i++) {
         bool expected = false;
 
         if (atomic_compare_exchange_strong(&gEngineClaimed[i], &expected, true)) {
-            gDoc->engineIndex = i;
-            FOR_EACH_SLOT_ENGINE(engine_reset_state());
+            *index = i;
             return true;
         }
     }
 
     return false;
-#else
-    return true;    // the application's one engine is its document's from the start
-#endif
 }
 
-#ifdef SYNTHLIB_PLUGIN_BUILD
+// A document's shared words, §204: the four engines have theirs in engine_reset_state()
+static void engines_reset(void) {
+    uint32_t doc = ENGINE_DOC;
+
+    FOR_EACH_SLOT_ENGINE(engine_reset_state());
+    memset((void *)&gMasterPositionBank[doc], 0, sizeof(gMasterPositionBank[doc]));
+    memset((void *)&gPerfStartBank[doc], 0, sizeof(gPerfStartBank[doc]));
+    memset(&gHostClockBank[doc], 0, sizeof(gHostClockBank[doc]));
+    memset(&gLeavingBank[doc], 0, sizeof(gLeavingBank[doc]));
+    atomic_store(&gRateChangedBank[doc], false);
+}
 
 // notes §230 - a job already handed to the slot's worker names this document: let it finish before the
 // document goes
@@ -18631,18 +18799,384 @@ static void split_wait_idle_one(void) {
 
     split_wait_idle(&gSplit);
 }
-#endif
 
-void sound_engine_detach(void) {
-#ifdef SYNTHLIB_PLUGIN_BUILD
-    uint32_t index = gDoc->engineIndex;
+// notes §244 - the current engines given up, and their memory with them
+static void engines_release(void) {
+    uint32_t doc = ENGINE_DOC;
 
     FOR_EACH_SLOT_ENGINE(set_active_one(false));
     FOR_EACH_SLOT_ENGINE(split_wait_idle_one());
+    engines_reset();
+    atomic_store(&gEngineClaimed[doc], false);
+}
 
-    if (index < (SOUND_ENGINE_MAX_ENGINES / MAX_SLOTS)) {
-        atomic_store(&gEngineClaimed[index], false);
+bool sound_engine_attach(void) {
+#ifdef SYNTHLIB_PLUGIN_BUILD
+    uint32_t index = 0;
+
+    if (engines_claim(&index) == false) {
+        return false;
     }
+    atomic_store(&gDoc->engineIndex, index);
+    engines_reset();
+#endif
+    return true;    // the application's one engine is its document's from the start
+}
+
+// ── A change of sound (notes §244) ──────────────────────────────────────────────────────────────
+
+#define CHANGE_WAIT_MS          (100)
+#define TAIL_FLOOR              (1.0e-5f)
+#define TAIL_SILENCE_SECONDS    (3.0)
+#define TAIL_CUT_SECONDS        (0.005)
+#define TAIL_FADE_SECONDS       (2.0)      // of a sound that would go on by itself
+#define TAIL_LONGEST_SECONDS    (30.0)
+
+static void change_lock(tEngineChange * c) {
+    bool expected = false;
+
+    while (atomic_compare_exchange_weak_explicit(&c->lock, &expected, true, memory_order_acquire, memory_order_relaxed) == false) {
+        expected = false;
+        split_pause();
+    }
+}
+
+// Not the audio thread, which holds the lock for a whole block
+static void change_lock_waiting(tEngineChange * c) {
+    const struct timespec tick     = {0, 100000};
+    bool                  expected = false;
+
+    while (atomic_compare_exchange_strong_explicit(&c->lock, &expected, true, memory_order_acquire, memory_order_relaxed) == false) {
+        expected = false;
+        nanosleep(&tick, NULL);
+    }
+}
+
+static void change_unlock(tEngineChange * c) {
+    atomic_store_explicit(&c->lock, false, memory_order_release);
+}
+
+static void sustain_up_one(void) {
+    SE_LOCAL;
+
+    atomic_store(&gSustainPedal, false);
+}
+
+// Locked. The new sound becomes the one played; the old one's keys are let go
+static void change_hand_over(tEngineChange * c) {
+    uint32_t next = atomic_load(&gDoc->engineIndex);
+
+    ON_ENGINES_OF(c->playing, FOR_EACH_SLOT_ENGINE(sustain_up_one());
+                  sound_engine_note(-1, 0, false));
+
+    for (uint32_t n = 0; n < CLKGEN_SYNC_SETTINGS; n++) {
+        atomic_store(&gMasterPositionBank[next].phase[n], atomic_load(&gMasterPositionBank[c->playing].phase[n]));
+    }
+
+    gMasterPositionBank[next].tickRemainder = gMasterPositionBank[c->playing].tickRemainder;
+    c->tail                                 = true;
+    c->tailIndex                            = c->playing;
+    c->tailGain                             = 1.0;
+    c->tailQuiet                            = 0.0;
+    c->tailAge                              = 0.0;
+    c->tailCut                              = (atomic_load(&c->tails) == false);
+    c->ready                                = false;
+    c->changing                             = false;
+}
+
+// Locked
+static void change_tail_over(tEngineChange * c) {
+    c->tail = false;
+    atomic_store(&c->done, (int32_t)c->tailIndex);
+}
+
+void sound_engine_change_tidy(void) {
+    int32_t index = atomic_exchange(&gDoc->engineChange.done, -1);
+
+    if (index >= 0) {
+        ON_ENGINES_OF(index, engines_release());
+    }
+}
+
+static void change_tail_render(tEngineChange * c, float * out, uint32_t frameCount, uint32_t channelCount);
+
+// Locked. Rendering faster than real time nothing may wait: the old tail's cut is rendered now, for the blocks to come
+static void change_cut_ahead(tEngineChange * c) {
+    double   rate   = 0.0;
+    uint32_t frames = 0;
+
+    ON_ENGINES_OF(c->tailIndex, rate = slot_device_rate());
+    frames                           = (uint32_t)(rate * TAIL_CUT_SECONDS) + 2u;
+    free(c->cut);
+    c->cut                           = (float *)calloc((size_t)frames * c->channels, sizeof(float));
+    c->cutAt                         = 0u;
+    c->cutFrames                     = (c->cut != NULL) ? frames : 0u;
+    c->tailCut                       = true;
+
+    if (c->cut != NULL) {
+        change_tail_render(c, c->cut, frames, c->channels);
+    }
+
+    if (c->tail == true) {
+        change_tail_over(c);
+    }
+}
+
+static void change_cut_mix(tEngineChange * c, float * out, uint32_t frameCount, uint32_t channelCount) {
+    for (uint32_t i = 0; (i < frameCount) && (c->cutAt < c->cutFrames) && (channelCount == c->channels); i++, c->cutAt++) {
+        for (uint32_t q = 0; q < channelCount; q++) {
+            out[(i * channelCount) + q] += c->cut[(c->cutAt * channelCount) + q];
+        }
+    }
+
+    if ((c->cutAt >= c->cutFrames) || (channelCount != c->channels)) {
+        c->cutFrames = 0u;    // the memory goes at the next change, off the audio thread
+    }
+}
+
+// The old tail out of the way, quickly; with nothing rendering, at once
+static void change_clear_tail(tEngineChange * c, bool offline) {
+    const struct timespec tick = {0, 1000000};
+
+    for (int ms = 0; ms <= CHANGE_WAIT_MS; ms++) {
+        bool clear = false;
+
+        change_lock_waiting(c);
+
+        if ((offline == true) && (c->tail == true) && (c->channels > 0u)) {
+            change_cut_ahead(c);
+        }
+
+        if ((ms == CHANGE_WAIT_MS) || (atomic_load(&c->rendering) == false)) {
+            if (c->ready == true) {
+                change_hand_over(c);
+            }
+
+            if (c->tail == true) {
+                change_tail_over(c);
+            }
+        }
+        c->tailCut = true;
+        clear      = (c->tail == false) && (c->ready == false);
+        change_unlock(c);
+
+        if (clear == true) {
+            break;
+        }
+        nanosleep(&tick, NULL);
+    }
+
+    sound_engine_change_tidy();
+}
+
+static void change_carry_one(uint32_t from, double * rate) {
+    SE_LOCAL;
+
+    uint32_t old = (from * MAX_SLOTS) + engine_current_slot();
+
+    *rate = gDeviceRateBank[old];
+    atomic_store(&gEconomy, atomic_load(&gEconomyBank[old]));
+    atomic_store(&gFixedPoint, atomic_load(&gFixedPointBank[old]));
+    atomic_store(&gOffline, atomic_load(&gOfflineBank[old]));
+    atomic_store(&gSplitMode, atomic_load(&gSplitModeBank[old]));
+    atomic_store(&gDroneMode, atomic_load(&gDroneModeBank[old]));
+    atomic_store(&gDacEmulation, atomic_load(&gDacEmulationBank[old]));
+    atomic_store(&gOutputGainMilli, atomic_load(&gOutputGainMilliBank[old]));
+    atomic_store(&gBendMilli, atomic_load(&gBendMilliBank[old]));
+    atomic_store(&gSustainPedal, atomic_load(&gSustainPedalBank[old]));
+
+    for (uint32_t i = 0; i < NUM_MORPHS; i++) {
+        atomic_store(&gMorphMilli[i], atomic_load(&gMorphMilliBank[old][i]));
+    }
+
+    for (uint32_t row = 0; row < MIDI_ROWS; row++) {
+        for (uint32_t i = 0; i < MIDI_KEY_COUNT; i++) {
+            atomic_store(&gMidiCcValue[row][i], atomic_load(&gMidiCcValueBank[old][row][i]));
+            atomic_store(&gMidiCcCount[row][i], atomic_load(&gMidiCcCountBank[old][row][i]));
+        }
+    }
+}
+
+static void rest_live_one(bool * live) {
+    SE_LOCAL;
+
+    *live = *live || ((slot_renders() == true) && (gParams.restLive == true));
+}
+
+// Every other slot silent, or a change of one patch would let go what they play
+static bool only_slot_playing(int32_t only) {
+    for (uint32_t slot = 0; slot < MAX_SLOTS; slot++) {
+        if (((int32_t)slot != only) && (slot_is_active(slot) == true)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool sound_engine_change_begin(int32_t slot, bool offline) {
+    tEngineChange * c        = &gDoc->engineChange;
+    uint32_t        old      = 0;
+    uint32_t        next     = 0;
+    double          rate     = 0.0;
+    bool            expected = false;
+
+    if ((sound_engine_active() == false) || ((slot >= 0) && (only_slot_playing(slot) == false))) {
+        return false;
+    }
+
+    while (atomic_compare_exchange_strong(&c->busy, &expected, true) == false) {   // another thread's change, first
+        const struct timespec tick = {0, 1000000};
+
+        expected = false;
+        nanosleep(&tick, NULL);
+    }
+    change_clear_tail(c, offline);
+
+    if (engines_claim(&next) == false) {
+        atomic_store(&c->busy, false);
+        return false;    // every engine is in use: the sound changes in place
+    }
+    old                  = atomic_load(&gDoc->engineIndex);
+
+    tLeavingSound   left     = {.on = true, .clockRunning = (gGlobalSettings.masterClockRunning != 0), .bpm = gGlobalSettings.masterClock};
+
+    for (uint32_t slot = 0; slot < MAX_SLOTS; slot++) {
+        left.slots |= slot_is_active(slot) ? (1u << slot) : 0u;
+    }
+
+    FOR_EACH_SLOT_ENGINE(rest_live_one(&left.restLive));
+    ON_ENGINES_OF(next, engines_reset();
+                  FOR_EACH_SLOT_ENGINE(change_carry_one(old, &rate));
+                  sound_engine_start_hosted(rate));
+
+    change_lock_waiting(c);
+    gHostClockBank[next] = gHostClockBank[old];
+    gLeavingBank[old]    = left;
+    c->playing           = old;
+    c->changing          = true;
+    atomic_store(&gDoc->engineIndex, next);
+    change_unlock(c);
+    return true;
+}
+
+void sound_engine_change_end(void) {
+    tEngineChange * c = &gDoc->engineChange;
+
+    if (atomic_load(&gPerfStartBank[ENGINE_DOC].asked) != 0u) {   // these engines are new: this load's own asking
+        atomic_store(&gPerfStartBank[ENGINE_DOC].complete, true);
+    }
+    change_lock_waiting(c);
+    c->ready = true;
+    change_unlock(c);
+    atomic_store(&c->busy, false);
+}
+
+void sound_engine_set_tails(bool on) {
+    atomic_store(&gDoc->engineChange.tails, on);
+}
+
+bool sound_engine_tails(void) {
+    return atomic_load(&gDoc->engineChange.tails);
+}
+
+// Nothing rendering: what is waiting or ringing goes at once
+void sound_engine_change_drop(void) {
+    tEngineChange * c = &gDoc->engineChange;
+
+    change_lock_waiting(c);
+
+    if (c->ready == true) {
+        change_hand_over(c);
+    }
+
+    if (c->tail == true) {
+        change_tail_over(c);
+    }
+    free(c->cut);
+    c->cut       = NULL;
+    c->cutFrames = 0u;
+    change_unlock(c);
+    sound_engine_change_tidy();
+}
+
+static void change_tail_render(tEngineChange * c, float * out, uint32_t frameCount, uint32_t channelCount) {
+    static _Thread_local float tail[RENDER_MIX_FLOATS];
+    uint32_t                   chunk = RENDER_MIX_FLOATS / channelCount;
+
+    for (uint32_t done = 0; (done < frameCount) && (c->tail == true); done += chunk) {
+        uint32_t frames = ((frameCount - done) < chunk) ? (frameCount - done) : chunk;
+        double   rate   = 0.0;
+
+        ON_ENGINES_OF(c->tailIndex, rate = slot_device_rate();
+                      render_document(tail, frames, channelCount));
+
+        bool     fade   = (gLeavingBank[c->tailIndex].restLive == true) || (c->tailAge > TAIL_LONGEST_SECONDS);
+        double   step   = c->tailCut ? (1.0 / (rate * TAIL_CUT_SECONDS)) : (fade ? (1.0 / (rate * TAIL_FADE_SECONDS)) : 0.0);
+
+        for (uint32_t i = 0; i < frames; i++) {
+            float   peak = 0.0f;
+            float * to   = out + ((size_t)(done + i) * channelCount);
+
+            c->tailGain  = fmax(0.0, c->tailGain - step);
+
+            for (uint32_t q = 0; q < channelCount; q++) {
+                float v = tail[(i * channelCount) + q];
+
+                to[q] += v * (float)c->tailGain;
+                peak   = fmaxf(peak, fabsf(v));
+            }
+
+            c->tailQuiet = (peak < TAIL_FLOOR) ? (c->tailQuiet + 1.0) : 0.0;
+        }
+
+        c->tailAge += (double)frames / rate;
+
+        if ((c->tailGain <= 0.0) || (c->tailQuiet >= (TAIL_SILENCE_SECONDS * rate))) {
+            change_tail_over(c);
+        }
+    }
+}
+
+void sound_engine_render(float * out, uint32_t frameCount, uint32_t channelCount) {
+    tEngineChange * c       = &gDoc->engineChange;
+
+    if ((out == NULL) || (channelCount == 0u) || (channelCount > RENDER_MIX_FLOATS)) {
+        return;
+    }
+    atomic_store(&c->rendering, true);
+    change_lock(c);
+
+    if (c->ready == true) {
+        change_hand_over(c);
+    }
+    uint32_t        own     = atomic_load(&gDoc->engineIndex);
+    uint32_t        playing = c->changing ? c->playing : own;
+
+    if (playing != own) {
+        gHostClockBank[playing] = gHostClockBank[own];
+    }
+
+    if (c->tail == true) {
+        gHostClockBank[c->tailIndex] = gHostClockBank[own];
+    }
+    c->channels = channelCount;
+    ON_ENGINES_OF(playing, render_document(out, frameCount, channelCount));
+
+    if (c->cutFrames > 0u) {
+        change_cut_mix(c, out, frameCount, channelCount);
+    }
+
+    if (c->tail == true) {
+        change_tail_render(c, out, frameCount, channelCount);
+    }
+    change_unlock(c);
+}
+
+void sound_engine_detach(void) {
+#ifdef SYNTHLIB_PLUGIN_BUILD
+    sound_engine_change_drop();
+    engines_release();
 #endif
 }
 

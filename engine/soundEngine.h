@@ -36,7 +36,7 @@ extern "C" {
 #elif defined (SYNTHLIB_PLUGIN_BUILD)
 #define SOUND_ENGINE_MAX_ENGINES    (128)
 #else
-#define SOUND_ENGINE_MAX_ENGINES    (4)
+#define SOUND_ENGINE_MAX_ENGINES    (8)    // two sets, so a change of sound can leave the old one ringing: §244
 #endif
 
 // notes §1
@@ -205,6 +205,16 @@ bool sound_engine_take_rate_changed(void);
 // notes §7
 bool sound_engine_attach(void);
 void sound_engine_detach(void);
+
+// notes §244 - a change of sound that leaves the old one ringing. Around a load, off the audio thread: begin, and where it
+// says true the patch parsed, sound_engine_update_from_patch(), end. slot is the one a patch goes into, -1 for a whole
+// performance. False: not running, another slot plays too, or no second engine - load in place.
+bool sound_engine_change_begin(int32_t slot, bool offline);
+void sound_engine_change_end(void);
+void sound_engine_change_tidy(void);    // called now and then: gives up the engines of a sound that has rung out
+void sound_engine_change_drop(void);    // nothing rendering: at once
+void sound_engine_set_tails(bool on);   // off, the old sound is cut in 5 ms
+bool sound_engine_tails(void);
 
 // The current document's index among the engines' owners - for state kept per G2 outside this file (noteStack.c).
 uint32_t sound_engine_index(void);
