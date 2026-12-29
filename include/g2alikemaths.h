@@ -132,6 +132,11 @@ void g2am_all_notes_off(g2am_engine * e);
 // out: Out 1-4 in that order, out_count buffers (1-4). Not interleaved. Always filled, with silence if nothing plays.
 void g2am_render(g2am_engine * e, const float * const * in, int in_count, float * const * out, int out_count, int frames);
 
+// In place of g2am_render() for a block with silence going in, once the output has died away: the Chorus's, Phaser's and
+// Flanger's LFOs move on by as much, at next to no cost. 0 when the block must be rendered instead: a change is
+// waiting, a note plays, or the patch holds anything but those three, Mixers, 2-Ins and Outs.
+int g2am_idle(g2am_engine * e, int frames);
+
 // How many frames g2am_render()'s output trails its input: the resampling to and from the engine's 96 kHz, so
 // 31 below 88.2 kHz (0 with economy on), none at 88.2 and 96 kHz, and 63 at 176.4 kHz and above. Any thread; changes with g2am_prepare() and g2am_set_economy().
 int g2am_latency(const g2am_engine * e);

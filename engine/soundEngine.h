@@ -171,6 +171,10 @@ void sound_engine_set_sample_rate(double sampleRate);
 
 void sound_engine_render(float * out, uint32_t frameCount, uint32_t channelCount);
 
+// notes §245 - in place of a render while nothing goes in or comes out: the effects' LFOs go on, all else rests.
+// false: this graph, or a change on its way, needs rendering
+bool sound_engine_idle(uint32_t frameCount);
+
 // sound-engine-notes §218 - NaN repairs made by the current engine so far, and the module of the last
 uint32_t sound_engine_nan_repairs(int32_t * module);
 void sound_engine_test_inject_nan(void);

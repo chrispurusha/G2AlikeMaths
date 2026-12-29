@@ -1161,6 +1161,22 @@ void g2am_render(g2am_engine * e, const float * const * in, int in_count, float 
     }
 }
 
+int g2am_idle(g2am_engine * e, int frames) {
+    if ((e == NULL) || (frames <= 0)) {
+        return 0;
+    }
+
+    if ((atomic_load(&e->events[e->eventRead % G2AM_EVENTS].sequence) == (e->eventRead + 1u)) || (atomic_load(&e->linkSeq) != e->linkSeen) || (e->linkBlocks != 0u)) {
+        return 0;
+    }
+    enter(e);
+
+    if (atomic_load(&e->offline) == true) {
+        rebuild_if_due(e);
+    }
+    return sound_engine_idle((uint32_t)frames) ? 1 : 0;
+}
+
 // ---- Latency and LFO links -----------------------------------------------------------------------------------
 
 #define G2AM_RESAMPLE_LATENCY    (31)   // notes §7 - measured; tests/test_g2am.c checks it at each rate

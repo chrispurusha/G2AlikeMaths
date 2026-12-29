@@ -147,6 +147,11 @@ g2am_render(e, NULL, 0, out, 2, frames);          // no inputs: the G2's In 1-4 
 `frames` is never more than `max_frames`. When the device's rate or block size changes, call `g2am_prepare()` from
 the control thread first. `g2am_render()` never blocks and never allocates.
 
+An effect with silence going in, whose output has died away, can call `g2am_idle(e, frames)` in place of a render: the
+Chorus's, Phaser's and Flanger's LFOs move on by as much, at next to no cost, and the next sound finds them where they
+would have been. It returns 0 when the block must be rendered after all: a change is waiting, a note plays, or the
+patch holds anything but those three, Mixers, 2-Ins and Outs.
+
 ## 6a. Or let the library open the device
 
 For a caller with no real-time audio of its own. The caller's GUI lists the devices and the user chooses:

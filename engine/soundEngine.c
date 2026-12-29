@@ -10375,23 +10375,26 @@ static double chorus_tap(SE_ARG, uint32_t line, uint32_t ch, double input, int32
 }
 
 // §19.2 - the right channel reads the LFO a quarter cycle on; the LFO steps at CHORUS_TICK_HZ.
-static void chorus_step(SE_ARG, uint32_t line, double input, double detune, double amount,
-                        double * outLeft, double * outRight) {
-    int32_t phase = gChorusPhase[line];
-
-    *outLeft           = chorus_tap(tEngineIdx, line, 0, input, phase, amount);
-    *outRight          = chorus_tap(tEngineIdx, line, 1, input, chorus_sign24((uint32_t)phase + (CHORUS_PHASE_HALF / 2)), amount);
-
-    // The instrument steps it after the taps, on the first sample and every fourth after.
-
+static void chorus_lfo(SE_ARG, uint32_t line, double detune) {
     if (gChorusTick[line] <= 0.0) {
         int32_t step = (int32_t)floor(detune * CHORUS_DETUNE_STEP);
 
         step              += (int32_t)(((int64_t)step * gChorusTrim[line]) >> 25);     // x (1 + trim/4)
         gChorusTick[line] += 1.0;
-        gChorusPhase[line] = chorus_sign24((uint32_t)(phase + step));
+        gChorusPhase[line] = chorus_sign24((uint32_t)(gChorusPhase[line] + step));
     }
     gChorusTick[line] -= CHORUS_TICK_HZ / gSampleRate;
+}
+
+static void chorus_step(SE_ARG, uint32_t line, double input, double detune, double amount,
+                        double * outLeft, double * outRight) {
+    int32_t phase = gChorusPhase[line];
+
+    *outLeft  = chorus_tap(tEngineIdx, line, 0, input, phase, amount);
+    *outRight = chorus_tap(tEngineIdx, line, 1, input, chorus_sign24((uint32_t)phase + (CHORUS_PHASE_HALF / 2)), amount);
+
+    // The instrument steps it after the taps, on the first sample and every fourth after.
+    chorus_lfo(tEngineIdx, line, detune);
 }
 
 // §25.1 - the attack and release coefficients, one per dial step; the host interpolates.
@@ -10905,6 +10908,20 @@ static double phaser_word(double x, bool fixed) {
     return fixed ? (floor(x * DSP_WORD_SCALE) / DSP_WORD_SCALE) : x;
 }
 
+static void phaser_lfo(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec) {
+    uint32_t ticks = (uint32_t)lround(gSampleRate / PHASER_TICK_HZ);
+
+    if (gPulseCount[voice][n] == 0u) {
+        // the counter steps, then the sweep is worked out from it
+        double step = spec->rateHz * 2.0 / ((gSampleRate == G2_ENGINE_SAMPLE_RATE) ? PHASER_TICK_HZ : (gSampleRate / (double)ticks));   // notes §243
+        double p    = gLadder[voice][n][7] + step;
+
+        gLadder[voice][n][7]  = (p >= 1.0) ? (p - 2.0) : p;
+        gPulseCount[voice][n] = (ticks > 0u) ? ticks : 1u;
+    }
+    gPulseCount[voice][n]--;
+}
+
 static double phaser_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode * spec, double input) {
     if (spec->active == false) {
         return phaser_sat(input / 4.0) * 4.0;   // bypassed: no work while off
@@ -10913,17 +10930,8 @@ static double phaser_step(SE_ARG, uint32_t voice, uint32_t n, const tEngineNode 
     bool     typeII   = (spec->select != 0u);
     bool     fixed    = atomic_load(&gFixedPoint);   // notes §227 - every stored word on its 24-bit step
     double   in       = phaser_word(phaser_sat(input / 4.0), fixed);
-    uint32_t ticks    = (uint32_t)lround(gSampleRate / PHASER_TICK_HZ);
 
-    if (gPulseCount[voice][n] == 0u) {
-        // the counter steps, then the sweep is worked out from it
-        double step = spec->rateHz * 2.0 / ((gSampleRate == G2_ENGINE_SAMPLE_RATE) ? PHASER_TICK_HZ : (gSampleRate / (double)ticks));   // notes §243
-        double p    = st[7] + step;
-
-        st[7]                 = (p >= 1.0) ? (p - 2.0) : p;
-        gPulseCount[voice][n] = (ticks > 0u) ? ticks : 1u;
-    }
-    gPulseCount[voice][n]--;
+    phaser_lfo(tEngineIdx, voice, n, spec);
 
     double   x        = (2.0 * fabs(st[7])) - 1.0; // the triangle; the sine is its polynomial
     double   sweep    = 0.0;
@@ -14042,6 +14050,15 @@ static bool fx_tick(SE_ARG, tFxBufState * st) {
     return false;
 }
 
+static void flanger_lfo(SE_ARG, tFxBufState * st, const tEngineNode * spec, double range) {
+    if (fx_tick(tEngineIdx, st) == true) {
+        st->phase    = chorus_sign24((uint32_t)st->phase + (uint32_t)spec->bx[0]);
+        uint32_t word = (uint32_t)floor(range * fabs((double)st->phase) / DSP_WORD_SCALE) + FLANGER_MIN_WORD;
+
+        st->delay[0] = (double)(word >> 14) + 1.0 + ((double)((word >> 9) & 31u) / 32.0);
+    }
+}
+
 // §70.2 - Flanger: a triangle sweeps a 4-point read of a 512-sample ring; the ring takes 0.8 In plus
 // twice FB times the second output, 0.6 In + 0.3 x the read; Out is 0.6 In + 0.8 x the read
 static double flanger_step(SE_ARG, const tEngineNode * spec, uint32_t voice, double input) {
@@ -14066,12 +14083,8 @@ static double flanger_step(SE_ARG, const tEngineNode * spec, uint32_t voice, dou
     double        range = smooth_to(&st->range, spec->bx[1], PARAM_RAMP_SAMPLES * scale, true);   // notes §61
     double        fb    = smooth_to(&st->fb, spec->bx[2], PARAM_RAMP_SAMPLES * scale, true);
 
-    if (fx_tick(tEngineIdx, st) == true) {
-        st->phase    = chorus_sign24((uint32_t)st->phase + (uint32_t)spec->bx[0]);
-        uint32_t word = (uint32_t)floor(range * fabs((double)st->phase) / DSP_WORD_SCALE) + FLANGER_MIN_WORD;
 
-        st->delay[0] = (double)(word >> 14) + 1.0 + ((double)((word >> 9) & 31u) / 32.0);
-    }
+    flanger_lfo(tEngineIdx, st, spec, range);
     bool          fixed = atomic_load(&gFixedPoint);   // notes §227
     double        line  = dsp_saturate((FLANGER_IN_GAIN * input) + (2.0 * fb * st->feedback));
 
@@ -19136,6 +19149,95 @@ static void change_tail_render(tEngineChange * c, float * out, uint32_t frameCou
             change_tail_over(c);
         }
     }
+}
+
+// notes §245 - what a resting slot must match to be left alone: a graph of nothing but the modulation effects, unchanged
+static bool idle_ready(SE_ARG, const tSoundEngineParams * p, uint64_t build) {
+    if (  (atomic_load(&gActive) == false) || (gEconomyReset == true) || (atomic_load(&gEconomy) != gEconomyApplied)
+       || (atomic_load(&gNanSeen) == true) || (gPerfReset == true) || (p->topology != gSeenTopology) || (p->build != build)) {
+        return false;
+    }
+
+    for (uint32_t n = 0; n < p->nodeCount; n++) {
+        switch (p->node[n].kind) {
+            case eNodeAudioIn:
+            case eNodeOut:
+            case eNodeMix:
+            {
+                break;
+            }
+            case eNodeChorus:
+            case eNodePhaser:
+            case eNodeFlanger:
+            {
+                if (p->node[n].postMix == false) {
+                    return false;
+                }
+                break;
+            }
+            default:
+            {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+// notes §245 - the LFOs alone, through the steps the graph would have taken
+static void idle_step(SE_ARG, const tSoundEngineParams * p, uint32_t steps) {
+    for (uint32_t n = 0; n < p->nodeCount; n++) {
+        const tEngineNode * spec = &p->node[n];
+
+        if (spec->active == false) {
+            continue;
+        }
+
+        if ((spec->kind == eNodeChorus) && (spec->line < MAX_CHORUS_FX_LINES)) {
+            for (uint32_t i = 0; i < steps; i++) {
+                chorus_lfo(tEngineIdx, spec->line, spec->depth);
+            }
+        } else if (spec->kind == eNodePhaser) {
+            for (uint32_t i = 0; i < steps; i++) {
+                phaser_lfo(tEngineIdx, 0, n, spec);
+            }
+        } else if (spec->kind == eNodeFlanger) {
+            uint32_t l = fx_buf_instance(spec, 0);
+
+            for (uint32_t i = 0; (l < FXBUF_INSTANCES) && (gFxState[l].ready == true) && (i < steps); i++) {
+                flanger_lfo(tEngineIdx, &gFxState[l], spec, gFxState[l].range.value);
+            }
+        }
+    }
+}
+
+bool sound_engine_idle(uint32_t frameCount) {
+    tEngineChange * c      = &gDoc->engineChange;
+    bool            ready  = true;
+
+    change_lock(c);
+    bool            change = (c->ready == true) || (c->changing == true) || (c->tail == true);
+    change_unlock(c);
+
+    if ((change == true) || (gPerfStartBank[ENGINE_DOC].holding == true)) {
+        return false;
+    }
+    FOR_EACH_SLOT_ENGINE(if (slot_renders() == true) {
+        SE_LOCAL;
+        ready = ready && idle_ready(tEngineIdx, read_params(tEngineIdx), gMergedBuild);
+    });
+
+    if (ready == false) {
+        return false;
+    }
+    FOR_EACH_SLOT_ENGINE(if (slot_renders() == true) {
+        SE_LOCAL;
+        idle_step(tEngineIdx, read_params(tEngineIdx), graph_steps(tEngineIdx, frameCount));
+    });
+    gGraphFrameBank[ENGINE_DOC] = (gGraphFrameBank[ENGINE_DOC] + frameCount) % GRAPH_DIVIDE_MAX;
+    master_clock_advance(frameCount);
+    return true;
 }
 
 void sound_engine_render(float * out, uint32_t frameCount, uint32_t channelCount) {

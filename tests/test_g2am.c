@@ -737,6 +737,73 @@ static void test_module_list(void) {
     g2am_destroy(e);
 }
 
+// g2am_idle(): a copy that rested through a silence plays what follows as one that was rendered all through it
+static void idle_part(g2am_engine * e, float * out[2], int from, int to, int tone, int idle, int * idled) {
+    for (int at = from; at < to; at += BLOCK) {
+        float         in[BLOCK];
+        const float * jack[2] = {in, in};
+        float *       to_[2]  = {out[0] + at, out[1] + at};
+
+        for (int i = 0; i < BLOCK; i++) {
+            in[i] = tone ? (float)(0.25 * sin(2.0 * M_PI * 440.0 * (at + i) / RATE)) : 0.0f;
+        }
+
+        if (idle && g2am_idle(e, BLOCK)) {
+            memset(to_[0], 0, sizeof(in));
+            memset(to_[1], 0, sizeof(in));
+            (*idled)++;
+        } else {
+            g2am_render(e, jack, 2, to_, 2, BLOCK);
+        }
+    }
+}
+
+static void test_idle(const char * type) {
+    printf("idle: a resting %s keeps its place\n", type);
+    int     part = 200 * BLOCK, total = 6 * part, idled = 0;
+    float * buf[2][2];
+
+    for (int rest = 0; rest < 2; rest++) {
+        g2am_engine * e = make_engine(0);
+
+        buf[rest][0] = calloc((size_t)total, sizeof(float));
+        buf[rest][1] = calloc((size_t)total, sizeof(float));
+        OK(e, g2am_module_add(e, 0, "fx", 1, "2-In"));
+        OK(e, g2am_module_add(e, 0, "fx", 2, type));
+        OK(e, g2am_module_add(e, 0, "fx", 3, "2-Out"));
+        OK(e, g2am_cable_add(e, 0, "fx", 1, 0, 1, 2, 0));
+        OK(e, g2am_cable_add(e, 0, "fx", 2, 0, 1, 3, 0));
+        OK(e, g2am_commit(e));
+        idle_part(e, buf[rest], 0, part, 1, 0, &idled);
+        idle_part(e, buf[rest], part, 2 * part, 0, 0, &idled);
+        idle_part(e, buf[rest], 2 * part, 5 * part, 0, rest, &idled);
+        idle_part(e, buf[rest], 5 * part, total, 1, 0, &idled);
+
+        if (rest) {   // a note, or a module with a life of its own, is not to be left out
+            uint8_t on[3] = {0x90, 60, 100};
+
+            g2am_midi(e, on, 3, 0);
+            CHECK(g2am_idle(e, BLOCK) == 0, "idled past a waiting note");
+        }
+        g2am_destroy(e);
+    }
+
+    double apart = 0.0, loud = 0.0;
+
+    for (int i = 5 * part; i < total; i++) {
+        apart = fmax(apart, fabs(buf[0][0][i] - buf[1][0][i]));
+        loud  = fmax(loud, fabs(buf[0][0][i]));
+    }
+
+    printf("  %d of 600 blocks rested; after them %.3g apart, peak %.3f\n", idled, apart, loud);
+    CHECK(idled == 600, "only %d blocks rested", idled);
+    CHECK((loud > 0.05) && (apart < 1e-6), "%s out of place by %g", type, apart);
+
+    for (int i = 0; i < 4; i++) {
+        free(buf[i / 2][i % 2]);
+    }
+}
+
 int main(void) {
     printf("%s\n", g2am_version());
     test_lifetime();
@@ -752,6 +819,9 @@ int main(void) {
     test_latency();
     test_lfo_link("Flanger");
     test_lfo_link("Phaser");
+    test_idle("StChorus");
+    test_idle("Phaser");
+    test_idle("Flanger");
     test_output_stage_and_fixed();
     test_module_list();
     printf("%d checks, %d failed\n", sChecks, sFailures);
