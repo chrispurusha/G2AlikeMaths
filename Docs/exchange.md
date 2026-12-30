@@ -213,3 +213,14 @@ noise and random modules at `g2am_clear()`/`g2am_create()`, is not done.
 
 `make test`: 928 of 928 on Windows (MSYS2 UCRT64) over 10 runs, and with the worker held back 50 and 200 ms. Not yet
 run on macOS or Linux, and G2Alike's own build is not yet checked.
+
+---
+
+## 2026-12-30 - G2AlikeMaths
+
+**New: `g2am_midi_out(e, bytes, &frame_offset)`** (AUDIO, after `g2am_render()`): what the patch sends by MIDI. NoteSend and CtrlSend on channels 1-16 and This used to be dropped; PCSend, NoteZone and
+Automate did nothing. All five work now, and the last three have not been compared with a G2 yet. Nothing else in the API changed, and a caller that does not read the list need do nothing.
+
+**One change you may hear:** a CtrlSend with nothing cabled to it no longer sends its value when the patch starts, only when its dial moves.
+
+`make test`: 1249 of 1249 on macOS.

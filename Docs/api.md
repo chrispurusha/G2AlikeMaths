@@ -147,6 +147,19 @@ g2am_render(e, NULL, 0, out, 2, frames);          // no inputs: the G2's In 1-4 
 `frames` is never more than `max_frames`. When the device's rate or block size changes, call `g2am_prepare()` from
 the control thread first. `g2am_render()` never blocks and never allocates.
 
+What the patch itself sends by MIDI (NoteSend, CtrlSend, PCSend, Automate and NoteZone modules) is read after each render:
+
+```c
+uint8_t bytes[3];
+int     offset, length;
+
+while ((length = g2am_midi_out(e, bytes, &offset)) > 0) {
+    send(bytes, length, offset);                   // offset: the frame in the block just rendered
+}
+```
+
+The next render starts a new list. A caller with no use for it need not read it.
+
 An effect with silence going in, whose output has died away, can call `g2am_idle(e, frames)` in place of a render: the
 Chorus's, Phaser's and Flanger's LFOs move on by as much, at next to no cost, and the next sound finds them where they
 would have been. It returns 0 when the block must be rendered after all: a change is waiting, a note plays, or the

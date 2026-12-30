@@ -1048,9 +1048,11 @@ typedef enum {
     eNodeStatus,         // §70.13 - Patch Active, Var Active, Voice No.
     eNodeDevice,         // §70.13 - the performance controls
     eNodeCtrlRcv,        // §70.13 - no MIDI CC stream reaches the engine: both outputs 0
-    eNodeSink,           // §70.13 - MIDI senders and routers: nothing to render
+    eNodeSink,           // §62.6 - NoteZone: it routes MIDI and renders nothing
     eNodeIn4Bus,         // §69.12 - 4-In from Bus: Bus 1/2 on outputs 1-2, Bus 3/4 on 3-4
-    eNodeCtrlSend,       // §62.3 - a controller to a slot on each change of its value
+    eNodeCtrlSend,       // §62.3 - a controller to a slot or out by MIDI on each change of its value
+    eNodePCSend,         // §62.4 - the same for a program change
+    eNodeAutomate,       // §62.5 - its dial's value as a controller on a rising In
     eNodeOut,
 } tNodeKind;
 
@@ -2248,76 +2250,195 @@ __attribute__((constructor)) static void engine_buffers_allocate(void) {
         abort();
     }
 }
-static uint32_t         gChorusWriteBank[SOUND_ENGINE_MAX_ENGINES][CHORUS_INSTANCES][CHORUS_CHANNELS];
+static uint32_t               gChorusWriteBank[SOUND_ENGINE_MAX_ENGINES][CHORUS_INSTANCES][CHORUS_CHANNELS];
 #define gChorusWrite    (gChorusWriteBank[SE])
-static int32_t          gChorusPhaseBank[SOUND_ENGINE_MAX_ENGINES][CHORUS_INSTANCES];
+static int32_t                gChorusPhaseBank[SOUND_ENGINE_MAX_ENGINES][CHORUS_INSTANCES];
 #define gChorusPhase    (gChorusPhaseBank[SE])            // §19.2 - a signed 24-bit LFO phase
-static int32_t          gChorusTrimBank[SOUND_ENGINE_MAX_ENGINES][CHORUS_INSTANCES];
+static int32_t                gChorusTrimBank[SOUND_ENGINE_MAX_ENGINES][CHORUS_INSTANCES];
 
 // §70.13 - what MIDI has brought in, for CtrlRcv, NoteRcv and Device: rows 0-15 the channels, MIDI_ROW_THIS
 // the channel this slot listens on. Written by the MIDI thread, read by the audio thread.
 #define MIDI_ROWS        (17u)
 #define MIDI_ROW_THIS    (16u)
 #define MIDI_ROW_KEYB    (17u)   // a module's Channel "Keyb": the keys that play the voices, as NoteDet
-static _Atomic uint8_t  gMidiCcValueBank[SOUND_ENGINE_MAX_ENGINES][MIDI_ROWS][MIDI_KEY_COUNT];
+static _Atomic uint8_t        gMidiCcValueBank[SOUND_ENGINE_MAX_ENGINES][MIDI_ROWS][MIDI_KEY_COUNT];
 #define gMidiCcValue     (gMidiCcValueBank[SE])
-static _Atomic uint32_t gMidiCcCountBank[SOUND_ENGINE_MAX_ENGINES][MIDI_ROWS][MIDI_KEY_COUNT];
+static _Atomic uint32_t       gMidiCcCountBank[SOUND_ENGINE_MAX_ENGINES][MIDI_ROWS][MIDI_KEY_COUNT];
 #define gMidiCcCount     (gMidiCcCountBank[SE])
-static _Atomic uint8_t  gMidiNoteVelBank[SOUND_ENGINE_MAX_ENGINES][MIDI_ROWS][MIDI_KEY_COUNT];            // 0 while up
+static _Atomic uint8_t        gMidiNoteVelBank[SOUND_ENGINE_MAX_ENGINES][MIDI_ROWS][MIDI_KEY_COUNT];      // 0 while up
 #define gMidiNoteVel     (gMidiNoteVelBank[SE])
-static _Atomic uint8_t  gMidiNoteRelBank[SOUND_ENGINE_MAX_ENGINES][MIDI_ROWS][MIDI_KEY_COUNT];
+static _Atomic uint8_t        gMidiNoteRelBank[SOUND_ENGINE_MAX_ENGINES][MIDI_ROWS][MIDI_KEY_COUNT];
 #define gMidiNoteRel     (gMidiNoteRelBank[SE])
-#define gChorusTrim      (gChorusTrimBank[SE])            // §19.2 - this instance's rate trim
-static double           gChorusTickBank[SOUND_ENGINE_MAX_ENGINES][CHORUS_INSTANCES];
-#define gChorusTick      (gChorusTickBank[SE])
+
+// ── MIDI OUT (notes §251) ───────────────────────────────────────────────────────────────────────
+
+#define MIDI_OUT_THIS          (16u)      // a sender's Channel: This, then Slot A-D
+#define MIDI_OUT_SLOT_FIRST    (17u)
+#define MIDI_OUT_CHANNELS      (21u)
+#define MIDI_OUT_FRAME_BITS    (13u)
+#define MIDI_OUT_FRAME_MAX     ((1u << MIDI_OUT_FRAME_BITS) - 1u)
+#define MIDI_OUT_SEQ_SHIFT     (34u)
+#define MIDI_OUT_SEQ_MASK      (0x3FFFFFFFu)
+#define SEND_PULSE_SECONDS     (0.001)    // §62.3 - approximate
+
+static _Thread_local uint32_t sMidiOutFrame;                                                           // the frame of the block being rendered, on the threads that render
+
+static _Atomic uint8_t        gMidiOutHeldBank[SOUND_ENGINE_MAX_ENGINES][16][MIDI_KEY_COUNT];          // NoteSends' keys still down out there
+#define gMidiOutHeld    (gMidiOutHeldBank[SE])
+static _Atomic uint32_t       gCcWatchBank[SOUND_ENGINE_MAX_ENGINES][MIDI_ROWS][MIDI_KEY_COUNT / 32u]; // §62.5 - an Automate waits for these
+#define gCcWatch        (gCcWatchBank[SE])
+static _Atomic bool           gCcArrivedBank[SOUND_ENGINE_MAX_ENGINES];
+#define gCcArrived      (gCcArrivedBank[SE])
+static void(*_Atomic sVariationWake)(void);    // notes §215
+
+// Any thread. An entry is one word, so a reader sees all of it or none
+static void midi_out_put(uint8_t status, uint32_t data1, uint32_t data2) {
+    tEngineMidiOut * out   = &gDoc->midiOut;
+    uint32_t         claim = atomic_fetch_add(&out->write, 1u);
+    uint32_t         frame = (sMidiOutFrame < MIDI_OUT_FRAME_MAX) ? sMidiOutFrame : MIDI_OUT_FRAME_MAX;
+
+    atomic_store(&out->entry[claim % ENGINE_MIDI_OUT_SIZE],
+                 ((uint64_t)((claim + 1u) & MIDI_OUT_SEQ_MASK) << MIDI_OUT_SEQ_SHIFT) | ((uint64_t)frame << 21)
+                 | ((uint64_t)(status & 0x7Fu) << 14) | ((uint64_t)(data1 & 0x7Fu) << 7) | (uint64_t)(data2 & 0x7Fu));
+}
+
+// One consumer. One that has fallen a whole ring behind skips to the newer half
+uint32_t sound_engine_midi_out_next(uint8_t bytes[3], uint32_t * frame) {
+    tEngineMidiOut * out = &gDoc->midiOut;
+
+    for ( ; ;) {
+        uint32_t read  = atomic_load(&out->read);
+        uint64_t entry = atomic_load(&out->entry[read % ENGINE_MIDI_OUT_SIZE]);
+
+        if ((uint32_t)(entry >> MIDI_OUT_SEQ_SHIFT) == ((read + 1u) & MIDI_OUT_SEQ_MASK)) {
+            atomic_store(&out->read, read + 1u);
+            bytes[0] = (uint8_t)(0x80u | ((entry >> 14) & 0x7Fu));
+            bytes[1] = (uint8_t)((entry >> 7) & 0x7Fu);
+            bytes[2] = (uint8_t)(entry & 0x7Fu);
+
+            if (frame != NULL) {
+                *frame = (uint32_t)(entry >> 21) & MIDI_OUT_FRAME_MAX;
+            }
+            return ((bytes[0] & 0xE0u) == 0xC0u) ? 2u : 3u;   // program change and channel pressure are two bytes
+        }
+        uint32_t write = atomic_load(&out->write);
+
+        if ((write - read) <= ENGINE_MIDI_OUT_SIZE) {
+            return 0u;
+        }
+        atomic_store(&out->read, write - (ENGINE_MIDI_OUT_SIZE / 2u));
+    }
+}
+
+void sound_engine_midi_out_drop(void) {
+    atomic_store(&gDoc->midiOut.read, atomic_load(&gDoc->midiOut.write));
+}
+
+// §62.2 - where a sender's Channel leads now: a MIDI channel, a slot, or 16 for a slot whose own channel is off
+static uint32_t midi_out_channel(uint32_t dest) {
+    return (dest == MIDI_OUT_THIS) ? (uint32_t)gSynthSettings.midiChanSlot[engine_current_slot()] : dest;
+}
+
+static void midi_out_note(SE_ARG, uint32_t channel, int32_t note, uint8_t velocity, bool on) {
+    if ((channel >= 16u) || (note < 0) || (note >= (int32_t)MIDI_KEY_COUNT)) {
+        return;
+    }
+    _Atomic uint8_t * held = &gMidiOutHeld[channel][note];
+
+    if (on == true) {
+        atomic_fetch_add(held, 1u);
+        midi_out_put((uint8_t)(0x90u | channel), (uint32_t)note, (velocity == 0u) ? 1u : velocity);
+    } else {
+        if (atomic_load(held) > 0u) {
+            atomic_fetch_sub(held, 1u);
+        }
+        midi_out_put((uint8_t)(0x80u | channel), (uint32_t)note, velocity);
+    }
+}
+
+// The senders' state is going: what they hold down on other instruments is let go first
+static void midi_out_release(void) {
+    SE_LOCAL;
+
+    for (uint32_t channel = 0; channel < 16u; channel++) {
+        for (uint32_t note = 0; note < MIDI_KEY_COUNT; note++) {
+            for (uint32_t left = atomic_exchange(&gMidiOutHeld[channel][note], 0u); left > 0u; left--) {
+                midi_out_put((uint8_t)(0x80u | channel), note, 0u);
+            }
+        }
+    }
+}
+
+// Every controller reaches a row of a slot here, so an Automate on it can be told
+static void cc_row_store(SE_ARG, uint32_t row, uint32_t controller, uint32_t value) {
+    atomic_store(&gMidiCcValue[row][controller], (uint8_t)((value > 127u) ? 127u : value));
+    atomic_fetch_add(&gMidiCcCount[row][controller], 1u);
+
+    if (((atomic_load_explicit(&gCcWatch[row][controller / 32u], memory_order_relaxed) >> (controller % 32u)) & 1u) != 0u) {
+        void (*wake)(void) = atomic_load(&sVariationWake);
+
+        atomic_store(&gCcArrived, true);
+
+        if (wake != NULL) {
+            wake();
+        }
+    }
+}
+
+static void slot_zones_note(uint32_t rows, uint32_t note, uint32_t velocity, bool on);
+static void slot_zones_cc(uint32_t rows, uint32_t controller, uint32_t value);
+static void slot_zones_release(void);
+#define gChorusTrim    (gChorusTrimBank[SE])              // §19.2 - this instance's rate trim
+static double      gChorusTickBank[SOUND_ENGINE_MAX_ENGINES][CHORUS_INSTANCES];
+#define gChorusTick    (gChorusTickBank[SE])
 static void chorus_reset(uint32_t line);
 
 // Pulse: the countdown still to run, and the previous input, so a rising edge can be seen. Per voice,
 // because the gate is fired by that voice's own envelope.
-static uint32_t         gPulseCountBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
+static uint32_t    gPulseCountBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
 #define gPulseCount    (gPulseCountBank[SE])
 // §36 - one Glide module's slewed output, per voice. `primed` is what makes the FIRST value it
 // ever sees arrive whole instead of being glided up from zero.
-static double           gGlideOutBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
+static double      gGlideOutBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
 #define gGlideOut              (gGlideOutBank[SE])
-static bool             gGlidePrimedBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
+static bool        gGlidePrimedBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
 #define gGlidePrimed           (gGlidePrimedBank[SE])
-static double           gGlideTickBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
+static double      gGlideTickBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
 #define gGlideTick             (gGlideTickBank[SE])
 // §70.13a - the Device module's seven controls, filtered once per engine as the instrument does
 #define DEVICE_CONTROLS        (7u)
 #define DEVICE_PITCH_STICK     (4u)
 #define DEVICE_TICK_SAMPLES    (94.0)    // at 96 kHz
-static double           gDeviceLevelBank[SOUND_ENGINE_MAX_ENGINES][DEVICE_CONTROLS];
+static double      gDeviceLevelBank[SOUND_ENGINE_MAX_ENGINES][DEVICE_CONTROLS];
 #define gDeviceLevel           (gDeviceLevelBank[SE])
-static double           gDeviceTickBank[SOUND_ENGINE_MAX_ENGINES];
+static double      gDeviceTickBank[SOUND_ENGINE_MAX_ENGINES];
 #define gDeviceTick            (gDeviceTickBank[SE])
-static bool             gDevicePrimedBank[SOUND_ENGINE_MAX_ENGINES];
+static bool        gDevicePrimedBank[SOUND_ENGINE_MAX_ENGINES];
 #define gDevicePrimed          (gDevicePrimedBank[SE])
 
 // §38 - what a logic module remembers between samples: the edge detectors' last input, the latched
 // output, and the divider's count. `logicPrev` holds Clk in bit 0 and the D/S input in bit 1.
-static uint8_t          gLogicPrevBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
+static uint8_t     gLogicPrevBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
 #define gLogicPrev     (gLogicPrevBank[SE])
-static bool             gLogicStateBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
+static bool        gLogicStateBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
 #define gLogicState    (gLogicStateBank[SE])
-static uint32_t         gLogicCountBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
+static uint32_t    gLogicCountBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
 #define gLogicCount    (gLogicCountBank[SE])
 
 // §39 - one DrumSynth's per-voice state: two phases, four envelopes, the tick accumulator and the
 // click. Its noise filter uses gLadder, as every other filter here does.
-static double           gDrumStateBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES][DRUM_STATE_SLOTS];
+static double      gDrumStateBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES][DRUM_STATE_SLOTS];
 #define gDrumState    (gDrumStateBank[SE])
 
-static double           gPulsePrevBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
+static double      gPulsePrevBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
 #define gPulsePrev    (gPulsePrevBank[SE])
 
 // Compressor gain-reduction state, one per node.
-static double           gCompEnvBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
+static double      gCompEnvBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];
 #define gCompEnv             (gCompEnvBank[SE])
-static double           gCompGrBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];             // §25.2 - the smoothed gain reduction
+static double      gCompGrBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];                  // §25.2 - the smoothed gain reduction
 #define gCompGr              (gCompGrBank[SE])
-static double           gCompLimBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];            // §25.2 - the Level limiter
+static double      gCompLimBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_ENGINE_NODES];                 // §25.2 - the Level limiter
 #define gCompLim             (gCompLimBank[SE])
 
 // §20 - the reverb network, run on one ring of delay memory.
@@ -2337,7 +2458,7 @@ static double           gCompLimBank[SOUND_ENGINE_MAX_ENGINES][MAX_VOICES][MAX_E
 #define RV_COEF              (8388608.0)             // its coefficients' grid
 #define RV_TOP               (4.0 - (1.0 / RV_WORD)) // the largest word: four times full scale
 
-static const float      kRvRoomSize[REVERB_TYPE_COUNT] = {0.78f, 0.98f, 1.19f, 1.31f};
+static const float kRvRoomSize[REVERB_TYPE_COUNT] = {0.78f, 0.98f, 1.19f, 1.31f};
 
 // §20.2 - the named positions of the network: a tap constant, and a fixed step from its tap.
 typedef enum {
@@ -2593,8 +2714,7 @@ static void midi_cc_one(uint32_t channel, uint32_t controller, uint32_t value, b
     uint32_t rows[2] = {channel, MIDI_ROW_THIS};
 
     for (uint32_t r = 0; r < (listened ? 2u : 1u); r++) {
-        atomic_store(&gMidiCcValue[rows[r]][controller], (uint8_t)((value > 127u) ? 127u : value));
-        atomic_fetch_add(&gMidiCcCount[rows[r]][controller], 1u);
+        cc_row_store(tEngineIdx, rows[r], controller, value);
     }
 }
 
@@ -2626,6 +2746,8 @@ static void midi_notes_off_one(void) {
             atomic_store(&gMidiNoteVel[row][note], 0u);
         }
     }
+
+    slot_zones_release();
 }
 
 static bool pitch_bend_one(double bend) {
@@ -2972,6 +3094,7 @@ static void reset_node_state(void) {
     uint32_t i = 0;
     uint32_t v = 0;
 
+    midi_out_release();
     memset(gCtlHold, 0, sizeof(gCtlHold));   // notes §203
     gCtlPhaseVoice = 1.0;                    // the first sample is a tick
     gCtlPhaseFx    = 1.0;
@@ -3287,6 +3410,7 @@ void sound_engine_stop_hosted(void) {
     sound_engine_change_drop();
     atomic_store(&gDoc->engineChange.rendering, false);
     FOR_EACH_SLOT_ENGINE(set_active_one(false));
+    FOR_EACH_SLOT_ENGINE(slot_zones_release());
 }
 
 bool sound_engine_start(void) {
@@ -3313,6 +3437,8 @@ void sound_engine_stop(void) {
     // that render should already be seeing inactive engines.
     FOR_EACH_SLOT_ENGINE(set_active_one(false));
     audio_output_stop();
+    FOR_EACH_SLOT_ENGINE(midi_out_release());
+    FOR_EACH_SLOT_ENGINE(slot_zones_release());
     sound_engine_change_drop();   // notes §244
     atomic_store(&gDoc->engineChange.rendering, false);
 }
@@ -3347,6 +3473,9 @@ void sound_engine_midi_note(uint32_t channel, uint32_t note, uint32_t velocity, 
     }
     FOR_EACH_SLOT_ENGINE(midi_note_one(channel, note, velocity, on, ((heard >> forEach) & 1u) != 0u));
 
+    if (channel < 16u) {   // §62.6
+        FOR_EACH_SLOT_ENGINE(slot_zones_note((1u << channel) | (((heard >> forEach) & 1u) << MIDI_ROW_THIS), note, velocity, on));
+    }
     FOR_EACH_SLOT_ENGINE(
         if (((played >> forEach) & 1u) != 0u) {
         note_queue_one((int32_t)note, (uint8_t)((velocity > 127u) ? 127u : velocity), on);
@@ -3362,6 +3491,11 @@ void sound_engine_midi_cc(uint32_t channel, uint32_t controller, uint32_t value,
     uint32_t own      = ((listened == false) && (channel < 16u)) ? channel_slot_mask(channel) : 0u;
 
     FOR_EACH_SLOT_ENGINE(midi_cc_one(channel, controller, value, (((keyboard | own) >> forEach) & 1u) != 0u));
+
+    if ((channel < 16u) && (controller < MIDI_KEY_COUNT)) {   // §62.6
+        FOR_EACH_SLOT_ENGINE(slot_zones_cc((1u << channel) | ((((keyboard | own) >> forEach) & 1u) << MIDI_ROW_THIS)
+                                           | (((keyboard >> forEach) & 1u) << MIDI_ROW_KEYB), controller, value));
+    }
 }
 
 bool sound_engine_pitch_bend(double bend) {
@@ -3377,8 +3511,7 @@ bool sound_engine_pitch_bend(double bend) {
 static void global_wheel_one(uint32_t controller, uint8_t value) {
     SE_LOCAL;
 
-    atomic_store(&gMidiCcValue[MIDI_ROW_THIS][controller], value);
-    atomic_fetch_add(&gMidiCcCount[MIDI_ROW_THIS][controller], 1u);
+    cc_row_store(tEngineIdx, MIDI_ROW_THIS, controller, value);
 }
 
 // The G2X's wheels follow no keyboard focus, so every slot hears them
@@ -3612,7 +3745,6 @@ const char * sound_engine_debug_text(void) {
 #define MIDI_CC_VARIATION    (70u)
 static _Atomic int32_t gVariationRequestBank[SOUND_ENGINE_MAX_ENGINES] = {[(0) ... SOUND_ENGINE_MAX_ENGINES - 1] = -1};
 #define gVariationRequest    (gVariationRequestBank[SE])
-static void(*_Atomic sVariationWake)(void);    // notes §215
 
 void sound_engine_set_variation_wake(void ( *wake )(void)) {
     atomic_store(&sVariationWake, wake);
@@ -3646,9 +3778,9 @@ static void cc_to_slot(uint32_t slot, uint32_t controller, uint32_t value) {
             if (channel < 16u) {
                 midi_cc_one(channel, controller, value, true);
             } else if (controller < MIDI_KEY_COUNT) {
-                atomic_store(&gMidiCcValue[MIDI_ROW_THIS][controller], (uint8_t)value);    // a slot on Off still hears This
-                atomic_fetch_add(&gMidiCcCount[MIDI_ROW_THIS][controller], 1u);
+                cc_row_store(tEngineIdx, MIDI_ROW_THIS, controller, value);    // a slot on Off still hears This
             }
+            slot_zones_cc(1u << MIDI_ROW_THIS, controller, value);    // §62.6
         }
     }
     sEngineSlot = was;
@@ -3688,8 +3820,35 @@ static void note_to_slot(SE_ARG, uint32_t slot, int32_t note, uint8_t velocity, 
 
     sEngineSlot = (int32_t)(slot % MAX_SLOTS);
     note_queue_due(note, velocity, on, due);
-    note_this_row(tEngineIdx, note, velocity, on);   // notes §225 - and as on the slot's own channel, for its NoteRcvs
+    note_this_row(tEngineIdx, note, velocity, on);                      // notes §225 - and as on the slot's own channel, for its NoteRcvs
+    slot_zones_note(1u << MIDI_ROW_THIS, (uint32_t)note, velocity, on); // §62.6
     sEngineSlot = was;
+}
+
+// §62.2 - a NoteSend's note to where its Channel leads: a slot's voices, or out by MIDI
+static void note_send(SE_ARG, uint32_t channel, int32_t note, uint8_t velocity, bool on) {
+    if ((channel >= MIDI_OUT_SLOT_FIRST) && (channel < MIDI_OUT_CHANNELS)) {
+        note_to_slot(tEngineIdx, channel - MIDI_OUT_SLOT_FIRST, note, velocity, on);
+    } else {
+        midi_out_note(tEngineIdx, channel, note, velocity, on);
+    }
+}
+
+// §62.3, §62.4 - a controller or a program to where its Channel leads. No slot takes a program
+static void ctrl_send(bool program, uint32_t dest, uint32_t controller, uint32_t value) {
+    uint32_t channel = midi_out_channel(dest);
+
+    if ((dest >= MIDI_OUT_SLOT_FIRST) && (dest < MIDI_OUT_CHANNELS)) {
+        if (program == false) {
+            cc_to_slot(dest - MIDI_OUT_SLOT_FIRST, controller, value);
+        }
+    } else if (channel < 16u) {
+        if (program == true) {
+            midi_out_put((uint8_t)(0xC0u | channel), value, 0u);
+        } else {
+            midi_out_put((uint8_t)(0xB0u | channel), controller, value);
+        }
+    }
 }
 
 static void note_queue_one(int32_t note, uint8_t velocity, bool on) {
@@ -3719,6 +3878,202 @@ void sound_engine_note(int32_t note, uint8_t velocity, bool on) {
     FOR_EACH_SLOT_ENGINE(if (((mask >> forEach) & 1u) != 0u) {
         note_queue_one(note, velocity, on);
     });
+
+    if (note < 0) {
+        FOR_EACH_SLOT_ENGINE(slot_zones_release());
+    } else {
+        FOR_EACH_SLOT_ENGINE(if (((mask >> forEach) & 1u) != 0u) {
+            slot_zones_note(1u << MIDI_ROW_KEYB, (uint32_t)note, velocity, on);   // §62.6 - a zone on Keyb
+        });
+    }
+}
+
+// ── NOTEZONE (§62.6, notes §252) ────────────────────────────────────────────────────────────────
+
+#define MAX_NOTE_ZONES    (40u)
+#define ZONE_DEPTH_MAX    (4u)        // a zone may feed a slot whose own zone feeds it back
+#define ZONE_IN_USE       (1ULL << 63)
+#define ZONE_FIELD(zone, shift)    ((uint32_t)((zone) >> (shift)) & 0x7Fu)
+
+enum {
+    eZoneFrom        = 0,
+    eZoneMin         = 7,
+    eZoneMax         = 14,
+    eZoneTranspose   = 21,
+    eZoneTo          = 28,
+    eZoneControllers = 35,
+};
+
+typedef struct {
+    _Atomic uint64_t zone[MAX_NOTE_ZONES];                     // the module's dials in one word, 0 for none
+    _Atomic uint32_t held[MAX_NOTE_ZONES][MIDI_KEY_COUNT];     // row << 16 | destination << 8 | note + 1 a key was sent on as
+    uint16_t         module[MAX_NOTE_ZONES];                   // whose it is, area and index + 1; the rebuild's alone
+} tNoteZones;
+static tNoteZones             gNoteZonesBank[SOUND_ENGINE_MAX_ENGINES];
+#define gNoteZones    (gNoteZonesBank[SE])
+static _Thread_local uint32_t sZoneDepth;
+
+static void zone_deliver_note(uint32_t dest, uint32_t note, uint32_t velocity, bool on) {
+    if (dest < MIDI_OUT_THIS) {
+        midi_out_put((uint8_t)((on ? 0x90u : 0x80u) | dest), note, ((on == true) && (velocity == 0u)) ? 1u : velocity);
+        return;
+    }
+    sZoneDepth++;
+    FOR_EACH_SLOT_ENGINE(
+        if (  ((dest == MIDI_OUT_THIS) || (dest == (MIDI_OUT_SLOT_FIRST + (uint32_t)forEach)))
+           && ((on == false) || (slot_is_active((uint32_t)forEach) == true))) {
+        if (dest != MIDI_OUT_THIS) {
+            note_queue_one((int32_t)note, (uint8_t)velocity, on);   // §62.6 - This reaches modules only, not the voices
+        }
+        note_this_row(engine_current(), (int32_t)note, (uint8_t)velocity, on);
+        slot_zones_note(1u << MIDI_ROW_THIS, note, velocity, on);
+    });
+    sZoneDepth--;
+}
+
+// `rows` - a bit for each Channel setting the note arrives on in this slot: 1-16, This, Keyb
+static void slot_zones_note(uint32_t rows, uint32_t note, uint32_t velocity, bool on) {
+    SE_LOCAL;
+
+    if ((atomic_load(&gActive) == false) || (note >= MIDI_KEY_COUNT) || (sZoneDepth >= ZONE_DEPTH_MAX)) {
+        return;
+    }
+    velocity = (velocity > 127u) ? 127u : velocity;
+
+    for (uint32_t i = 0; i < MAX_NOTE_ZONES; i++) {
+        _Atomic uint32_t * held = &gNoteZones.held[i][note];
+
+        if (on == false) {
+            uint32_t went = atomic_load(held);
+
+            if ((went != 0u) && (((rows >> (went >> 16)) & 1u) != 0u) && (atomic_exchange(held, 0u) == went)) {
+                zone_deliver_note((went >> 8) & 0xFFu, (went & 0xFFu) - 1u, velocity, false);
+            }
+            continue;
+        }
+        uint64_t           zone = atomic_load(&gNoteZones.zone[i]);
+
+        if (  (zone == 0u) || (((rows >> ZONE_FIELD(zone, eZoneFrom)) & 1u) == 0u) || (slot_is_active(engine_current_slot()) == false)
+           || (note < ZONE_FIELD(zone, eZoneMin)) || (note > ZONE_FIELD(zone, eZoneMax))) {
+            continue;
+        }
+        int32_t            to   = (int32_t)note + (int32_t)ZONE_FIELD(zone, eZoneTranspose) - 64;
+
+        if (to >= (int32_t)MIDI_KEY_COUNT) {
+            continue;
+        }
+        to = (to < 0) ? 0 : to;
+
+        uint32_t           goes = (ZONE_FIELD(zone, eZoneFrom) << 16) | (ZONE_FIELD(zone, eZoneTo) << 8) | ((uint32_t)to + 1u);
+        uint32_t           went = atomic_exchange(held, goes);
+
+        if ((went != 0u) && (went != goes)) {
+            zone_deliver_note((went >> 8) & 0xFFu, (went & 0xFFu) - 1u, 0u, false);
+        }
+        zone_deliver_note(ZONE_FIELD(zone, eZoneTo), (uint32_t)to, velocity, true);
+    }
+}
+
+static void slot_zones_cc(uint32_t rows, uint32_t controller, uint32_t value) {
+    SE_LOCAL;
+
+    if ((atomic_load(&gActive) == false) || (sZoneDepth >= ZONE_DEPTH_MAX) || (slot_is_active(engine_current_slot()) == false)) {
+        return;
+    }
+    sZoneDepth++;
+
+    for (uint32_t i = 0; i < MAX_NOTE_ZONES; i++) {
+        uint64_t zone = atomic_load(&gNoteZones.zone[i]);
+        uint32_t dest = ZONE_FIELD(zone, eZoneTo);
+
+        if ((zone == 0u) || (((rows >> ZONE_FIELD(zone, eZoneFrom)) & 1u) == 0u) || (ZONE_FIELD(zone, eZoneControllers) == 0u)) {
+            continue;
+        }
+
+        if (dest < MIDI_OUT_THIS) {
+            midi_out_put((uint8_t)(0xB0u | dest), controller, value);
+        } else if (dest >= MIDI_OUT_SLOT_FIRST) {
+            if (slot_is_active(dest - MIDI_OUT_SLOT_FIRST) == true) {
+                cc_to_slot(dest - MIDI_OUT_SLOT_FIRST, controller, value);
+            }
+        } else {
+            FOR_EACH_SLOT_ENGINE(if (slot_is_active((uint32_t)forEach) == true) {
+                cc_row_store(engine_current(), MIDI_ROW_THIS, controller, value);
+                slot_zones_cc(1u << MIDI_ROW_THIS, controller, value);
+            });
+        }
+    }
+
+    sZoneDepth--;
+}
+
+static void slot_zones_release(void) {
+    SE_LOCAL;
+
+    for (uint32_t i = 0; i < MAX_NOTE_ZONES; i++) {
+        for (uint32_t note = 0; note < MIDI_KEY_COUNT; note++) {
+            uint32_t went = atomic_exchange(&gNoteZones.held[i][note], 0u);
+
+            if (went != 0u) {
+                zone_deliver_note((went >> 8) & 0xFFu, (went & 0xFFu) - 1u, 0u, false);
+            }
+        }
+    }
+}
+
+// The rebuild's: each NoteZone keeps its place in the table while it is there, so a key held through an edit is let go
+static void slot_zones_publish(void) {
+    SE_LOCAL;
+
+    uint32_t variation = gPatchDescr[engine_slot()].activeVariation;
+
+    for (uint32_t i = 0; i < MAX_NOTE_ZONES; i++) {
+        uint32_t  whose  = gNoteZones.module[i];
+        tModule * module = (whose != 0u) ? get_module_slot(engine_slot(), (whose - 1u) / MAX_NUM_MODULES, (whose - 1u) % MAX_NUM_MODULES) : NULL;
+
+        if ((whose != 0u) && ((module == NULL) || (module->type != moduleTypeNoteZone))) {
+            gNoteZones.module[i] = 0u;
+            atomic_store(&gNoteZones.zone[i], 0u);
+        }
+    }
+
+    for (uint32_t l = 0; l < 2; l++) {
+        uint32_t location = (l == 0) ? (uint32_t)locationFx : (uint32_t)locationVa;
+
+        for (uint32_t index = 0; index < MAX_NUM_MODULES; index++) {
+            tModule * module = get_module_slot(engine_slot(), location, index);
+            uint32_t  whose  = (location * MAX_NUM_MODULES) + index + 1u;
+            uint32_t  at     = MAX_NOTE_ZONES;
+            uint64_t  zone   = ZONE_IN_USE;
+
+            if ((module == NULL) || (module->type != moduleTypeNoteZone)) {
+                continue;
+            }
+
+            for (uint32_t i = 0; i < MAX_NOTE_ZONES; i++) {
+                if (gNoteZones.module[i] == whose) {
+                    at = i;
+                    break;
+                }
+
+                if ((gNoteZones.module[i] == 0u) && (at == MAX_NOTE_ZONES)) {
+                    at = i;
+                }
+            }
+
+            if (at == MAX_NOTE_ZONES) {
+                continue;
+            }
+
+            // RChan, Min, Max, Trans, SChan, Thru: seven bits each, in the dials' order
+            for (uint32_t p = 0; p < 6u; p++) {
+                zone |= (uint64_t)((uint32_t)param_value(module, variation, p) & 0x7Fu) << (7u * p);
+            }
+
+            gNoteZones.module[at] = (uint16_t)whose;
+            atomic_store(&gNoteZones.zone[at], zone);
+        }
+    }
 }
 
 // ── VOICE ALLOCATION (audio thread) ─────────────────────────────────────────────────────────────
@@ -5219,10 +5574,18 @@ static bool module_kind(tModule * module, tNodeKind * kind) {
             return true;
         }
         case moduleTypePCSend:
+        {
+            *kind = eNodePCSend;     // §62.4
+            return true;
+        }
         case moduleTypeAutomate:
+        {
+            *kind = eNodeAutomate;   // §62.5
+            return true;
+        }
         case moduleTypeNoteZone:
         {
-            *kind = eNodeSink;   // §70.13
+            *kind = eNodeSink;       // §62.6
             return true;
         }
         case moduleTypeNoteDet:
@@ -5779,6 +6142,8 @@ static uint32_t input_connectors(tNodeKind kind, tModuleType moduleType, bool st
         case eNodeNoteScaler:       // §60 - In
         case eNodeNoteSend:         // §62 - Gate, Vel, Note
         case eNodeCtrlSend:         // §62.3 - Send, Value
+        case eNodePCSend:           // §62.4 - Send, Program
+        case eNodeAutomate:         // §62.5 - In
         case eNodeRndClkA:          // §64 - Clk, Rst, Seed
         case eNodeRndTrig:          // §64 - Clk, Rst, Seed, Prob
         case eNodeDlyStereo:        // §65 - In
@@ -5963,6 +6328,34 @@ static tModule * module_feeding(tModule * sink, uint32_t connectorIndex, uint32_
     }
     *sourceOutput = root.ioCount;
     return get_module_slot(sink->key.slot, sink->key.location, root.moduleIndex);
+}
+
+// §62.3 - which of a sender's own inputs, in the module's order, have a source
+static bool input_has_source(tModule * module, uint32_t nth) {
+    int      jack   = connector_index_for_input(module->type, nth, anyConnectorType);
+    uint32_t unused = 0;
+
+    return (jack >= 0) && (module_feeding(module, (uint32_t)jack, &unused) != NULL);
+}
+
+// §62.3 - whether the module sends from the patch's graph; one with nothing cabled sends when its dial moves
+static bool sender_is_cabled(tModule * module) {
+    switch (module->type) {
+        case moduleTypeNoteSend:
+        case moduleTypeAutomate:
+        {
+            return input_has_source(module, 0);
+        }
+        case moduleTypeCtrlSend:
+        case moduleTypePCSend:
+        {
+            return input_has_source(module, 0) || input_has_source(module, 1);
+        }
+        default:
+        {
+            return false;
+        }
+    }
 }
 
 // §14.7 - true unless a DXRouter feeds its FM input
@@ -7325,24 +7718,35 @@ static int32_t add_node(tSoundEngineParams * params, tModule * module, uint32_t 
         case eNodeNoteSend:
         {
             // §62 - Vel v x 2^14, Note v x 2^15 + 2^14 (a half to round with); midiChanStrMap 17-20 are
-            // Slot A-D (§62.2). Channels 1-16 and This (16, the slot's own channel) leave by MIDI only
+            // Slot A-D (§62.2). Channels 1-16 and This (16, the slot's own channel) leave by MIDI
             uint32_t channel = (uint32_t)module->param[variation][2].value;
 
             node->depth    = floor(param_value(module, variation, 0)) * 16384.0;
             node->constant = (floor(param_value(module, variation, 1)) * 32768.0) + 16384.0;
-            node->active   = (channel >= 17u) && (channel <= 20u);
-            node->select   = (channel >= 17u) ? ((channel - 17u) % MAX_SLOTS) : 0u;
+            node->active   = (channel < MIDI_OUT_CHANNELS);
+            node->select   = channel;
             break;
         }
         case eNodeCtrlSend:
+        case eNodeAutomate:
         {
-            // §62.3 - Ctrl, Value (v x 2^14, as NoteSend's Vel), Channel as NoteSend's
+            // §62.3, §62.5 - Ctrl, Value (v x 2^14, as NoteSend's Vel), Channel as NoteSend's
             uint32_t channel = (uint32_t)module->param[variation][2].value;
 
             node->constant = floor(param_value(module, variation, 0));
             node->depth    = floor(param_value(module, variation, 1)) * 16384.0;
-            node->active   = (channel >= 17u) && (channel <= 20u);   // §62.2 - This leaves by MIDI, as NoteSend's
-            node->select   = (channel >= 17u) ? ((channel - 17u) % MAX_SLOTS) : 0u;
+            node->active   = (channel < MIDI_OUT_CHANNELS) && (sender_is_cabled(module) == true);
+            node->select   = channel;
+            break;
+        }
+        case eNodePCSend:
+        {
+            // §62.4 - Program, Channel
+            uint32_t channel = (uint32_t)module->param[variation][1].value;
+
+            node->depth  = floor(param_value(module, variation, 0)) * 16384.0;
+            node->active = (channel < MIDI_OUT_CHANNELS) && (sender_is_cabled(module) == true);
+            node->select = channel;
             break;
         }
         case eNodeNoteScaler:
@@ -7871,7 +8275,13 @@ static bool node_is_generator(tNodeKind kind) {
            || (kind == eNodeAudioIn)     // §37
            || (kind == eNodeNoteSend)    // §62.3 - a patch that only plays or controls other slots
            || (kind == eNodeCtrlSend)
+           || (kind == eNodePCSend)
+           || (kind == eNodeAutomate)
            || (kind == eNodeLfo);        // notes §96 - MicroWaves is LFOs at audio rate
+}
+
+static bool node_is_sender(tNodeKind kind) {
+    return (kind == eNodeNoteSend) || (kind == eNodeCtrlSend) || (kind == eNodePCSend) || (kind == eNodeAutomate);
 }
 
 // notes §222 - a 2-In or 4-In from Bus brings in what the other slots put there, as a jack brings in the outside
@@ -8145,7 +8555,7 @@ static void add_note_senders(tSoundEngineParams * params, uint32_t variation) {
         for (uint32_t index = 0; index < MAX_NUM_MODULES; index++) {
             tModule * module = get_module_slot(engine_slot(), location, index);
 
-            if ((module != NULL) && ((module->type == moduleTypeNoteSend) || (module->type == moduleTypeCtrlSend))) {
+            if ((module != NULL) && (sender_is_cabled(module) == true)) {
                 (void)add_node(params, module, variation, 0);
             }
         }
@@ -8456,7 +8866,7 @@ static void rest_plan(tSoundEngineParams * p) {
 
         p->restNode[n] = any ? REST_STEPS : REST_QUIET;
 
-        if (  (spec->kind == eNodeNoteSend) || (spec->kind == eNodeCtrlSend)
+        if (  (node_is_sender(spec->kind) == true)
            || ((spec->kind == eNodeOut) && (any == true)) || ((any == false) && (node_kind_can_stand(spec->kind) == false))) {
             p->restSafe = false;
         }
@@ -9052,6 +9462,104 @@ static void build_axis_table(SE_ARG, tMorphAxis axis, const tSoundEngineParams *
     table->count = count;
 }
 
+// ── SENDERS WITH NOTHING CABLED, AND AUTOMATE (§62.3-§62.5, notes §253) ─────────────────────────────
+
+typedef struct {
+    uint8_t  type;      // the module this is about, 0 for none
+    uint8_t  value;     // as last sent or seen
+    uint16_t listens;   // Automate: row << 7 | controller
+    uint32_t arrived;   // ... and how many of those had come
+} tDialSender;
+static tDialSender gDialSenderBank[SOUND_ENGINE_MAX_ENGINES][2][MAX_NUM_MODULES];
+#define gDialSender    (gDialSenderBank[SE])
+static uint64_t    gDialPatchBank[SOUND_ENGINE_MAX_ENGINES];    // the patch and variation those values belong to
+#define gDialPatch     (gDialPatchBank[SE])
+
+// Changes when another patch or variation is what is playing: its dials have not been moved, they are other dials
+static uint64_t dial_patch_signature(uint32_t slot, uint32_t variation) {
+    const char * name      = gGlobalSettings.slot[slot].patchName;
+    uint64_t     signature = 1469598103934665603ull ^ variation;
+
+    for (uint32_t i = 0; (i < sizeof(gGlobalSettings.slot[slot].patchName)) && (name[i] != '\0'); i++) {
+        signature = (signature ^ (uint8_t)name[i]) * 1099511628211ull;
+    }
+
+    for (uint32_t location = 0; location < 2u; location++) {
+        for (uint32_t index = 0; index < MAX_NUM_MODULES; index++) {
+            const tModule * module = get_module_slot(slot, location, index);
+
+            if (module != NULL) {
+                signature = (signature ^ (((uint64_t)module->type << 16) | (location << 8) | index)) * 1099511628211ull;
+            }
+        }
+    }
+
+    return signature;
+}
+
+static void dial_senders(void) {
+    SE_LOCAL;
+
+    uint32_t slot                                   = engine_slot();
+    uint32_t variation                              = gPatchDescr[slot].activeVariation;
+    uint64_t patch                                  = dial_patch_signature(slot, variation);
+    bool     moving                                 = (patch == gDialPatch) && (slot_is_active(slot) == true);
+    uint32_t watch[MIDI_ROWS][MIDI_KEY_COUNT / 32u] = {{0u}};
+
+    gDialPatch = patch;
+    atomic_store(&gCcArrived, false);
+
+    for (uint32_t location = 0; location < 2u; location++) {
+        for (uint32_t index = 0; index < MAX_NUM_MODULES; index++) {
+            tDialSender * was    = &gDialSender[location][index];
+            tModule *     module = get_module_slot(slot, location, index);
+            bool          pc     = (module != NULL) && (module->type == moduleTypePCSend);
+            bool          follow = (module != NULL) && (module->type == moduleTypeAutomate);
+
+            if ((module == NULL) || ((pc == false) && (follow == false) && (module->type != moduleTypeCtrlSend))) {
+                was->type = 0u;
+                continue;
+            }
+            tParam *      param  = module->param[variation];
+            uint32_t      dest   = param[pc ? 1 : 2].value;
+            uint32_t      number = pc ? 0u : (uint32_t)param_value(module, variation, 0);
+            bool          known  = (moving == true) && (was->type == (uint8_t)module->type);
+
+            // An Automate's dial follows its controller; it sends that on only with Echo
+            if ((follow == true) && (dest < MIDI_ROWS)) {
+                uint32_t listens = (dest << 7) | number;
+                uint32_t arrived = atomic_load(&gMidiCcCount[dest][number]);
+
+                watch[dest][number / 32u] |= 1u << (number % 32u);
+
+                if ((known == true) && (was->listens == listens) && (was->arrived != arrived)) {
+                    param[1].value = atomic_load(&gMidiCcValue[dest][number]);
+                    was->value     = (uint8_t)param_value(module, variation, 1);
+
+                    if (param[3].value != 0u) {
+                        ctrl_send(false, dest, number, param[1].value);
+                    }
+                }
+                was->listens               = (uint16_t)listens;
+                was->arrived               = arrived;
+            }
+            uint8_t       value  = (uint8_t)param_value(module, variation, pc ? 0 : 1);
+
+            if ((known == true) && (value != was->value) && ((follow == true) || (sender_is_cabled(module) == false))) {
+                ctrl_send(pc, dest, number, value);
+            }
+            was->type  = (uint8_t)module->type;
+            was->value = value;
+        }
+    }
+
+    for (uint32_t row = 0; row < MIDI_ROWS; row++) {
+        for (uint32_t w = 0; w < (MIDI_KEY_COUNT / 32u); w++) {
+            atomic_store(&gCcWatch[row][w], watch[row][w]);
+        }
+    }
+}
+
 static void update_from_patch_one(void) {
     SE_LOCAL;
 
@@ -9062,6 +9570,8 @@ static void update_from_patch_one(void) {
         return;
     }
     cable_chain_index_begin();   // cableChain notes §5: one pass over the cables for all three builds
+    slot_zones_publish();
+    dial_senders();              // before the build, which an Automate's dial moved from outside is part of
 
     memset(sAxisRead, 0, sizeof(sAxisRead));
     build_snapshot(tEngineIdx, &snapshot);
@@ -9170,7 +9680,7 @@ static void update_from_patch_one(void) {
         bool sends = false;   // notes §224
 
         for (uint32_t k = 0; k < snapshot.nodeCount; k++) {
-            sends = sends || (snapshot.node[k].kind == eNodeNoteSend) || (snapshot.node[k].kind == eNodeCtrlSend);
+            sends = sends || node_is_sender(snapshot.node[k].kind);
         }
 
         atomic_store(&gHasChain, ((snapshot.tap >= 0) || (sends == true)) && (snapshot.nodeCount > 0u));
@@ -9205,7 +9715,9 @@ static void take_variation_request(void) {
 
 bool sound_engine_variation_pending(void) {
     for (uint32_t slot = 0; slot < MAX_SLOTS; slot++) {
-        if (atomic_load(&gVariationRequestBank[(ENGINE_DOC * MAX_SLOTS) + slot]) >= 0) {
+        uint32_t engine = (ENGINE_DOC * MAX_SLOTS) + slot;
+
+        if ((atomic_load(&gVariationRequestBank[engine]) >= 0) || (atomic_load(&gCcArrivedBank[engine]) == true)) {   // §62.5
             return true;
         }
     }
@@ -16328,41 +16840,55 @@ static void eval_node(SE_ARG, uint32_t voice, uint32_t n, const tSoundEnginePara
 
             if ((spec->active == true) && (gate != wasHigh)) {
                 if (gate == true) {
-                    int64_t noteWord = (int64_t)spec->constant + llround(signal_in(spec, value, 2) * DSP_WORD_PER_ENGINE);
-                    int64_t velWord  = (int64_t)spec->depth + llround(signal_in(spec, value, 1) * DSP_WORD_PER_ENGINE);
-                    int32_t note     = (int32_t)((noteWord < 0) ? 0 : (noteWord >> 15));
-                    int32_t vel      = (int32_t)((velWord < 0) ? 0 : (seq_sat(velWord * 4) >> 16));
+                    int64_t  noteWord = (int64_t)spec->constant + llround(signal_in(spec, value, 2) * DSP_WORD_PER_ENGINE);
+                    int64_t  velWord  = (int64_t)spec->depth + llround(signal_in(spec, value, 1) * DSP_WORD_PER_ENGINE);
+                    int32_t  note     = (int32_t)((noteWord < 0) ? 0 : (noteWord >> 15));
+                    int32_t  vel      = (int32_t)((velWord < 0) ? 0 : (seq_sat(velWord * 4) >> 16));
 
                     note                  = (note > 127) ? 127 : note;
                     vel                   = (vel > 127) ? 127 : vel;
-                    gPulseCount[voice][n] = (uint32_t)note + 1u;   // what the release must name
-                    note_to_slot(tEngineIdx, spec->select, note, (uint8_t)vel, true);
+
+                    uint32_t channel  = midi_out_channel(spec->select);
+
+                    gPulseCount[voice][n] = (channel << 8) | ((uint32_t)note + 1u);   // where and what the release must name
+                    note_send(tEngineIdx, channel, note, (uint8_t)vel, true);
                 } else if (gPulseCount[voice][n] > 0u) {
-                    note_to_slot(tEngineIdx, spec->select, (int32_t)gPulseCount[voice][n] - 1, 0, false);
+                    note_send(tEngineIdx, gPulseCount[voice][n] >> 8, (int32_t)(gPulseCount[voice][n] & 0xFFu) - 1, 0, false);
                     gPulseCount[voice][n] = 0u;
                 }
             }
             break;
         }
         case eNodeCtrlSend:
+        case eNodePCSend:
+        case eNodeAutomate:
         {
-            // §62.3 - sent on each change of the value, and on a rising Send
+            // §62.3 - sent on each change of the value (an Automate's dial does that by itself, §62.5), and on a rising Send
             bool     send     = (signal_in(spec, value, 0) > 0.0);
             bool     wasHigh  = ((gLogicPrev[voice][n] & LOGIC_PREV_CLOCK) != 0u);
             // §62.3 - truncated to a word, as the instrument's arithmetic leaves it (1e-6 of a word allowed)
             int64_t  word     = (int64_t)spec->depth + (int64_t)floor((signal_in(spec, value, 1) * DSP_WORD_PER_ENGINE) + 1e-6);
             int32_t  level    = (int32_t)((word < 0) ? 0 : (seq_sat(word * 4) >> 16));
 
-            level                = (level > 127) ? 127 : level;
-            gLogicPrev[voice][n] = send ? LOGIC_PREV_CLOCK : 0u;
+            level                 = (level > 127) ? 127 : level;
+            gLogicPrev[voice][n]  = send ? LOGIC_PREV_CLOCK : 0u;
 
             // §62.3 - the last value sent starts at 0, as the module's own does: a 0 at start sends nothing
             uint32_t lastSent = (gPulseCount[voice][n] == 0u) ? 0u : (gPulseCount[voice][n] - 1u);
 
-            if ((spec->active == true) && (((uint32_t)level != lastSent) || (send && !wasHigh))) {
+            bool     moved    = ((uint32_t)level != lastSent) && (spec->kind != eNodeAutomate);
+
+            if ((spec->active == true) && (moved || (send && !wasHigh))) {
                 gPulseCount[voice][n] = (uint32_t)level + 1u;
-                cc_to_slot(spec->select, (uint32_t)spec->constant, (uint32_t)level);
+                ctrl_send(spec->kind == eNodePCSend, spec->select, (uint32_t)spec->constant, (uint32_t)level);
             }
+
+            // §62.3 - the output is high for a moment once a Send has gone, so senders can be chained in order
+            if (send && !wasHigh) {
+                gLogicCount[voice][n] = (uint32_t)lround(SEND_PULSE_SECONDS * gSampleRate) + 1u;
+            }
+            gLogicCount[voice][n] = (gLogicCount[voice][n] > 0u) ? (gLogicCount[voice][n] - 1u) : 0u;
+            value[n][0]           = logic_level(gLogicCount[voice][n] > 0u);
             break;
         }
         case eNodeNoteScaler:
@@ -17757,6 +18283,8 @@ typedef struct {
     const tSoundEngineParams * params;
     tStageCtx                  ctx;
     uint64_t                   count;
+    uint32_t                   frameFrom;  // notes §251 - the block's frames, for what the voices send by MIDI
+    uint32_t                   frames;
     // what the ring carries, and the graph it was primed for
     uint32_t                   pairCount;
     uint16_t                   pairNode[SPLIT_MAX_PAIRS];
@@ -17993,8 +18521,11 @@ static void * split_worker(void * arg) {
             atomic_store(&sp->resetDone, sp->resetAsked);
         } else {
             for (uint64_t i = 0; i < sp->count; i++) {
+                sMidiOutFrame = sp->frameFrom + (uint32_t)((i * sp->frames) / sp->count);
                 split_produce_one(sp, sp->params, &sp->ctx);
             }
+
+            sMidiOutFrame = 0u;
         }
         // notes §230 - seq_cst, paired with split_wait_idle(): a waiter either sees busy clear or is counted here
         atomic_store(&sp->busy, false);
@@ -18506,6 +19037,8 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
         sp->params    = pp;
         sp->ctx       = ctx;
         sp->count     = steps;
+        sp->frameFrom = sInputFrom;
+        sp->frames    = frameCount;
         atomic_store_explicit(&sp->busy, true, memory_order_release);
         split_sem_signal(sp->go);
     }
@@ -18514,6 +19047,8 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
     for (frame = 0; frame < frameCount; frame++) {
         uint32_t sub    = 0;
         uint32_t passes = (stepIn == 0u) ? gOversample : 0u;
+
+        sMidiOutFrame = sInputFrom + frame;   // notes §251
 
         // gOversample passes of the whole graph per output sample (§29a - one, where the device is
         // already at the G2's own rate). Note events are consumed inside, so they land on
@@ -18613,6 +19148,8 @@ static void engine_render_slot(float * out, uint32_t frameCount, uint32_t channe
             }
         }
     }
+
+    sMidiOutFrame = 0u;
 
     // notes §202 - the worker finishes its block before this call returns, so it never runs between them
     if ((split == true) && (splitMode == eSplitThreaded)) {
@@ -19046,6 +19583,12 @@ static void engine_reset_state(void) {
     zero_state((void *)&gMergedNodeBank[SE], sizeof(gMergedNodeBank[SE]));
     zero_state((void *)&gMergedOpsBank[SE], sizeof(gMergedOpsBank[SE]));
     zero_state((void *)&gMeterVoiceBank[SE], sizeof(gMeterVoiceBank[SE]));
+    slot_zones_release();
+    zero_state((void *)&gNoteZonesBank[SE], sizeof(gNoteZonesBank[SE]));
+    zero_state((void *)&gDialSenderBank[SE], sizeof(gDialSenderBank[SE]));
+    zero_state((void *)&gDialPatchBank[SE], sizeof(gDialPatchBank[SE]));
+    zero_state((void *)&gCcWatchBank[SE], sizeof(gCcWatchBank[SE]));
+    zero_state((void *)&gCcArrivedBank[SE], sizeof(gCcArrivedBank[SE]));
     zero_state((void *)&gMidiCcCountBank[SE], sizeof(gMidiCcCountBank[SE]));
     zero_state((void *)&gMidiCcValueBank[SE], sizeof(gMidiCcValueBank[SE]));
     zero_state((void *)&gMidiNoteRelBank[SE], sizeof(gMidiNoteRelBank[SE]));

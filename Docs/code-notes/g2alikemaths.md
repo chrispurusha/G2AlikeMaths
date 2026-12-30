@@ -38,3 +38,6 @@ order under the database's write lock at commit, so a commit cannot fail part wa
    engine clears the state in the render (sound-engine-notes §230) and `g2am_render()` does the rebuild worker's
    check itself, before the block and after it, while the worker skips its own. So an offline render depends on
    nothing but the calls made. Set it while not rendering; `g2am_create()` starts real time.
+10. **What the patch sends by MIDI (`g2am_midi_out()`, 2026-12-30).** A render may be split into several spans around its events, and voices are
+   rendered on several threads, so the engine's list (G2Alike's sound-engine-notes §251) is collected after each span and put in frame order. The
+   list starts again at the next render. One render keeps up to 512 messages; more come with the next.

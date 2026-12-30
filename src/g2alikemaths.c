@@ -46,6 +46,7 @@
 #define G2AM_VERSION           "G2AlikeMaths 0.1.0"
 
 #define G2AM_EVENTS            (1024)    // notes §4 - a power of two
+#define G2AM_MIDI_OUT          (512)     // what one render can send; the rest comes with the next
 #define G2AM_BLOCK_EVENTS      (256)     // the most one render places; the rest wait for the next block
 #define G2AM_REBUILD_POLL_US   (4000)    // notes §5
 #define G2AM_AREAS             (2)       // voice and fx; settings always exist
@@ -105,6 +106,12 @@ typedef struct {
     int32_t offset;
 } tBlockEvent;
 
+typedef struct {
+    uint8_t bytes[3];
+    int     length;
+    int     offset;
+} tMidiOut;
+
 struct g2am_engine {
     tG2Document *    doc;
     double           sampleRate;
@@ -126,6 +133,11 @@ struct g2am_engine {
     uint32_t         eventRead;           // audio thread only
     tBlockEvent      block[G2AM_BLOCK_EVENTS];
     float *          scratch;             // interleaved, SOUND_ENGINE_OUT_CHANNELS wide
+
+    // notes §10 - what the patch sent during the last render, in frame order. Audio thread only
+    tMidiOut         midiOut[G2AM_MIDI_OUT];
+    uint32_t         midiOutCount;
+    uint32_t         midiOutRead;
 
     // notes §8 - an LFO link, posted by a control thread and made by the audio thread between blocks
     struct {
@@ -1093,6 +1105,38 @@ static uint32_t take_events(g2am_engine * e, int frames) {
     return count;
 }
 
+// notes §10 - what the engine has sent since this was last called, `from` being where the span it rendered starts
+static void collect_midi_out(g2am_engine * e, int from) {
+    tMidiOut sent;
+    uint32_t frame = 0;
+
+    while ((e->midiOutCount < G2AM_MIDI_OUT) && ((sent.length = (int)sound_engine_midi_out_next(sent.bytes, &frame)) > 0)) {
+        uint32_t at = e->midiOutCount++;
+
+        sent.offset = from + (int)frame;
+
+        for ( ; (at > 0u) && (e->midiOut[at - 1u].offset > sent.offset); at--) {
+            e->midiOut[at] = e->midiOut[at - 1u];
+        }
+
+        e->midiOut[at] = sent;
+    }
+}
+
+int g2am_midi_out(g2am_engine * e, uint8_t bytes[3], int * frame_offset) {
+    if ((e == NULL) || (bytes == NULL) || (e->midiOutRead >= e->midiOutCount)) {
+        return 0;
+    }
+    const tMidiOut * sent = &e->midiOut[e->midiOutRead++];
+
+    memcpy(bytes, sent->bytes, sizeof(sent->bytes));
+
+    if (frame_offset != NULL) {
+        *frame_offset = sent->offset;
+    }
+    return sent->length;
+}
+
 static void render_span(g2am_engine * e, const float * const * in, int in_count, float * const * out, int out_count,
                         int from, int frames) {
     int done = 0;
@@ -1110,6 +1154,7 @@ static void render_span(g2am_engine * e, const float * const * in, int in_count,
         }
         sound_engine_set_input(jack, SOUND_ENGINE_INPUT_CHANNELS);
         sound_engine_render(e->scratch, (uint32_t)chunk, SOUND_ENGINE_OUT_CHANNELS);
+        collect_midi_out(e, from + done);
 
         for (int c = 0; c < out_count; c++) {
             if (out[c] == NULL) {
@@ -1140,6 +1185,9 @@ void g2am_render(g2am_engine * e, const float * const * in, int in_count, float 
         rebuild_if_due(e);   // notes §9 - what the worker would have done by now
     }
     make_link(e);
+    e->midiOutCount = 0;
+    e->midiOutRead  = 0;
+    collect_midi_out(e, 0);   // sent between the renders, by a dial
 
     uint32_t count = take_events(e, frames);
     int      pos   = 0;
@@ -1150,6 +1198,7 @@ void g2am_render(g2am_engine * e, const float * const * in, int in_count, float 
             pos = e->block[i].offset;
         }
         play(e, &e->block[i]);
+        collect_midi_out(e, (pos < frames) ? pos : (frames - 1));
     }
 
     if (pos < frames) {

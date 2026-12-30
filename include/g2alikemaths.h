@@ -126,6 +126,12 @@ int  g2am_midi(g2am_engine * e, const uint8_t * bytes, size_t length, int frame_
 int  g2am_note(g2am_engine * e, int note, int velocity, int frame_offset);
 void g2am_all_notes_off(g2am_engine * e);
 
+// What the patch itself sends by MIDI (AUDIO, after g2am_render()): its NoteSend, CtrlSend, PCSend, Automate and NoteZone
+// modules on channels 1-16, and on This, the slot's own channel. Copies the next message into bytes and returns its length,
+// 2 or 3, or 0 when there are no more; frame_offset (may be NULL) is its place in the block just rendered, and messages
+// come in that order. The next g2am_render() starts a new list, so read them all after each.
+int  g2am_midi_out(g2am_engine * e, uint8_t bytes[3], int * frame_offset);
+
 // ---- Rendering (AUDIO) ----------------------------------------------------------------------------------------
 //
 // in:  the G2's In 1-4, in_count buffers (0-4), any of them NULL for silence.

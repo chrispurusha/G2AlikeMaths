@@ -131,6 +131,12 @@ void sound_engine_midi_cc(uint32_t channel, uint32_t controller, uint32_t value,
 void sound_engine_midi_note(uint32_t channel, uint32_t note, uint32_t velocity, bool on, bool listened); // §70.13
 void sound_engine_midi_notes_off(void);                                                                  // every NoteRcv's gate low, whatever note-off was missed
 
+// sound-engine-notes §250 - what the patch's NoteSend, CtrlSend, PCSend, Automate and NoteZone modules send by MIDI, oldest
+// first: the message's length, 0 for none waiting. `frame` is its place in the block sound_engine_render() last filled.
+// One thread at a time; unread messages are lost to newer ones in the end.
+uint32_t sound_engine_midi_out_next(uint8_t bytes[3], uint32_t * frame);
+void sound_engine_midi_out_drop(void);
+
 // notes §5
 // velocity: 1-127 with a note-on, the release velocity (0 when unknown) with a note-off.
 void sound_engine_note(int32_t note, uint8_t velocity, bool on);
@@ -155,7 +161,8 @@ uint32_t sound_engine_stats_epoch(void);
 // Cheap enough to call on every redraw, which is what graphics.c does — every parameter change
 // forces one, so nothing else needs to poll.
 void sound_engine_update_from_patch(void);
-// §62.3 - a CtrlSend has selected another variation for a slot; the next update_from_patch() applies it
+// §62.3, §62.5 - a CtrlSend has selected another variation for a slot, or an Automate's controller has come; the next
+// update_from_patch() applies it
 bool sound_engine_variation_pending(void);
 // sound-engine-notes §216 - a performance has been loaded: its slots start together, from the top of the master clock
 void sound_engine_start_performance(void);

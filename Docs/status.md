@@ -20,6 +20,7 @@ copied by `./sync-from-g2alike` (`engine/VERSION`). Since 2026-12-08 the engine 
 | Latency (`g2am_latency`) | Built, tested at 44.1-192 kHz |
 | LFO link (`g2am_lfo_link`, extension) | Built, tested (Phaser, Flanger) |
 | Economy, fixed point, output stage (`g2am_set_*`) | Built, tested; fixed point covers the Phaser, Chorus and Flanger only |
+| MIDI from the patch (`g2am_midi_out`) | 2026-12-30: built, tested. PCSend, NoteZone and Automate work too; those three have not been compared with a G2 |
 | Offline rendering (`g2am_set_offline`) | 2026-12-16: built, tested; `make test` runs every engine offline. A new graph, a change of rate or economy, morphs and variations land at a fixed block, never on a thread's timing (code-notes §9) |
 | Destroy while a worker job is queued | 2026-12-16: fixed - detaching waits for each slot's worker, which read the freed document if it ran late (G2Alike `sound-engine-notes.md` §230); tested by destroying straight after a new graph, 8 times |
 | Optional audio device layer (miniaudio) | Not started; calls return failure |

@@ -804,6 +804,302 @@ static void test_idle(const char * type) {
     }
 }
 
+// ---- MIDI from the patch ----
+
+typedef struct {
+    uint8_t bytes[3];
+    int     length;
+    int     at;        // frames from the start of the run
+} tSent;
+#define SENT_MAX    (256)
+
+// Renders `frames`, keeping what the patch sends; returns how many messages
+static int render_sent(g2am_engine * e, int frames, tSent * sent) {
+    float buf[BLOCK];
+    int   count = 0;
+
+    for (int done = 0; done < frames; done += BLOCK) {
+        int offset = 0;
+        int length;
+
+        render(e, buf, BLOCK);
+
+        uint8_t bytes[3];
+
+        while ((length = g2am_midi_out(e, bytes, &offset)) > 0) {
+            CHECK((offset >= 0) && (offset < BLOCK), "a message at frame %d of %d", offset, BLOCK);
+
+            if (count < SENT_MAX) {
+                memcpy(sent[count].bytes, bytes, 3);
+                sent[count].length = length;
+                sent[count].at     = done + offset;
+                count++;
+            }
+        }
+    }
+
+    return count;
+}
+
+static void check_sent(const tSent * sent, int count, int i, int status, int d1, int d2, const char * what) {
+    CHECK((i < count) && (sent[i].bytes[0] == status) && (sent[i].bytes[1] == d1) && (sent[i].bytes[2] == d2),
+          "%s: message %d of %d is %02X %d %d, wanted %02X %d %d", what, i, count,
+          (i < count) ? sent[i].bytes[0] : 0, (i < count) ? sent[i].bytes[1] : 0, (i < count) ? sent[i].bytes[2] : 0, status, d1, d2);
+}
+
+static void check_count(int count, int want, const char * what) {
+    CHECK(count == want, "%s: %d messages, wanted %d", what, count, want);
+}
+
+static void midi(g2am_engine * e, int status, int d1, int d2, int offset) {
+    uint8_t bytes[3] = {(uint8_t)status, (uint8_t)d1, (uint8_t)d2};
+
+    OK(e, g2am_midi(e, bytes, ((status & 0xE0) == 0xC0) ? 2 : 3, offset));
+}
+
+// Slot A on channel 3, the others on 5, 6 and 7
+static g2am_engine * make_midi_engine(void) {
+    g2am_engine * e = make_engine(0);
+
+    OK(e, g2am_performance_setting(e, "channel_a", 2));
+    OK(e, g2am_performance_setting(e, "channel_b", 4));
+    OK(e, g2am_performance_setting(e, "channel_c", 5));
+    OK(e, g2am_performance_setting(e, "channel_d", 6));
+    OK(e, g2am_clear(e, 0));
+    return e;
+}
+
+static void test_note_send(void) {
+    printf("NoteSend, CtrlSend and PCSend by MIDI\n");
+    static tSent  sent[SENT_MAX];
+    g2am_engine * e = make_midi_engine();
+
+    // Keyboard Gate -> NoteSend Gate, CtrlSend Send -> PCSend Send: a bank select, then its program
+    OK(e, g2am_module_add(e, 0, "voice", 1, "Keyboard"));
+    OK(e, g2am_module_add(e, 0, "voice", 2, "NoteSend"));
+    OK(e, g2am_module_add(e, 0, "voice", 3, "CtrlSend"));
+    OK(e, g2am_module_add(e, 0, "voice", 4, "PCSend"));
+    OK(e, g2am_cable_add(e, 0, "voice", 1, 1, 1, 2, 0));
+    OK(e, g2am_cable_add(e, 0, "voice", 1, 1, 1, 3, 0));
+    OK(e, g2am_cable_add(e, 0, "voice", 3, 0, 1, 4, 0));
+    OK(e, g2am_param_set(e, 0, "voice", 2, 0, 0, 90));     // Vel
+    OK(e, g2am_param_set(e, 0, "voice", 2, 1, 0, 60));     // Note
+    OK(e, g2am_param_set(e, 0, "voice", 2, 2, 0, 9));      // channel 10
+    OK(e, g2am_param_set(e, 0, "voice", 3, 0, 0, 0));      // CC 0
+    OK(e, g2am_param_set(e, 0, "voice", 3, 1, 0, 0));      // value 0: only Send can send it
+    OK(e, g2am_param_set(e, 0, "voice", 3, 2, 0, 16));     // This: channel 3
+    OK(e, g2am_param_set(e, 0, "voice", 4, 0, 0, 0));
+    OK(e, g2am_param_set(e, 0, "voice", 4, 1, 0, 16));
+    OK(e, g2am_commit(e));
+    check_count(render_sent(e, SECONDS(0.1), sent), 0, "at rest");
+
+    g2am_note(e, 72, 100, 10);
+
+    int count = render_sent(e, SECONDS(0.1), sent);
+
+    check_count(count, 3, "a key down");
+    check_sent(sent, count, 0, 0x99, 60, 90, "NoteSend on 10");
+    check_sent(sent, count, 1, 0xB2, 0, 0, "CtrlSend on This");
+    check_sent(sent, count, 2, 0xC2, 0, 0, "PCSend after it");
+    CHECK((count == 3) && (sent[2].length == 2), "a program change is two bytes");
+    CHECK((count == 3) && (sent[0].at >= 10) && (sent[0].at < 80), "the note went at frame %d, the key at 10", sent[0].at);
+
+    // The channel moved with the key down: the note is let go where it went
+    OK(e, g2am_param_set(e, 0, "voice", 2, 2, 0, 11));
+    OK(e, g2am_commit(e));
+    g2am_note(e, 72, 0, 0);
+    count = render_sent(e, SECONDS(0.2), sent);
+    check_count(count, 1, "the key up");
+    check_sent(sent, count, 0, 0x89, 60, 0, "the note off on 10");
+
+    // ... and a patch cleared with the key down leaves no note behind
+    g2am_note(e, 72, 100, 0);
+    count = render_sent(e, SECONDS(0.1), sent);
+    check_sent(sent, count, 0, 0x9B, 60, 90, "NoteSend on 12");
+    OK(e, g2am_clear(e, 0));
+    build_voice(e, 0);
+    OK(e, g2am_commit(e));
+    count = render_sent(e, SECONDS(0.1), sent);
+    check_count(count, 1, "the patch cleared");
+    check_sent(sent, count, 0, 0x8B, 60, 0, "its note off");
+    g2am_destroy(e);
+}
+
+static void test_dial_send(void) {
+    printf("CtrlSend, PCSend and Automate from their dials\n");
+    static tSent  sent[SENT_MAX];
+    g2am_engine * e     = make_midi_engine();
+    int           count = 0;
+
+    OK(e, g2am_module_add(e, 0, "voice", 1, "CtrlSend"));
+    OK(e, g2am_module_add(e, 0, "voice", 2, "PCSend"));
+    OK(e, g2am_module_add(e, 0, "fx", 1, "Automate"));
+    OK(e, g2am_param_set(e, 0, "voice", 1, 0, 0, 74));
+    OK(e, g2am_param_set(e, 0, "voice", 1, 1, 0, 50));
+    OK(e, g2am_param_set(e, 0, "voice", 1, 1, 1, 51));     // variation 2 has its own
+    OK(e, g2am_param_set(e, 0, "voice", 1, 2, 0, 0));
+    OK(e, g2am_param_set(e, 0, "voice", 2, 1, 0, 1));
+    OK(e, g2am_param_set(e, 0, "fx", 1, 0, 0, 7));
+    OK(e, g2am_param_set(e, 0, "fx", 1, 2, 0, 3));         // channel 4
+    OK(e, g2am_commit(e));
+    check_count(render_sent(e, SECONDS(0.1), sent), 0, "a patch loaded");
+
+    OK(e, g2am_param_set(e, 0, "voice", 1, 1, 0, 52));
+    OK(e, g2am_param_set(e, 0, "voice", 2, 0, 0, 12));
+    OK(e, g2am_param_set(e, 0, "fx", 1, 1, 0, 33));
+    OK(e, g2am_commit(e));
+    count = render_sent(e, SECONDS(0.1), sent);
+    check_count(count, 3, "three dials moved");
+    check_sent(sent, count, 0, 0xB3, 7, 33, "Automate");
+    check_sent(sent, count, 1, 0xB0, 74, 52, "CtrlSend");
+    check_sent(sent, count, 2, 0xC1, 12, 0, "PCSend");
+
+    OK(e, g2am_patch_setting(e, 0, "variation", 1));
+    OK(e, g2am_commit(e));
+    check_count(render_sent(e, SECONDS(0.1), sent), 0, "another variation");
+    OK(e, g2am_patch_setting(e, 0, "variation", 0));
+    OK(e, g2am_commit(e));
+    check_count(render_sent(e, SECONDS(0.1), sent), 0, "and back");
+
+    // Automate's dial follows its controller, silently unless Echo is on
+    midi(e, 0xB3, 7, 99, 0);
+    check_count(render_sent(e, SECONDS(0.1), sent), 0, "CC 7 in, Echo off");
+    OK(e, g2am_param_set(e, 0, "fx", 1, 1, 0, 99));        // where it should be by now, so nothing is sent
+    OK(e, g2am_commit(e));
+    check_count(render_sent(e, SECONDS(0.1), sent), 0, "Automate's dial set to the CC's 99");
+    midi(e, 0xB4, 7, 98, 0);
+    midi(e, 0xB3, 8, 97, 0);
+    check_count(render_sent(e, SECONDS(0.1), sent), 0, "another channel, another controller");
+    OK(e, g2am_param_set(e, 0, "fx", 1, 1, 0, 99));        // where it should be by now, so nothing is sent
+    OK(e, g2am_commit(e));
+    check_count(render_sent(e, SECONDS(0.1), sent), 0, "Automate's dial set to the CC's 99");
+    OK(e, g2am_param_set(e, 0, "fx", 1, 3, 0, 1));
+    OK(e, g2am_commit(e));
+    midi(e, 0xB3, 7, 20, 0);
+    count = render_sent(e, SECONDS(0.1), sent);
+    check_count(count, 1, "CC 7 in, Echo on");
+    check_sent(sent, count, 0, 0xB3, 7, 20, "the echo");
+
+    // A key into In sends the dial as it stands
+    OK(e, g2am_module_add(e, 0, "voice", 3, "Keyboard"));
+    OK(e, g2am_module_add(e, 0, "voice", 4, "Automate"));
+    OK(e, g2am_param_set(e, 0, "voice", 4, 0, 0, 10));
+    OK(e, g2am_param_set(e, 0, "voice", 4, 1, 0, 45));
+    OK(e, g2am_param_set(e, 0, "voice", 4, 2, 0, 16));
+    OK(e, g2am_cable_add(e, 0, "voice", 3, 1, 1, 4, 0));
+    OK(e, g2am_commit(e));
+    check_count(render_sent(e, SECONDS(0.1), sent), 0, "an Automate added");
+    g2am_note(e, 60, 100, 0);
+    count = render_sent(e, SECONDS(0.1), sent);
+    check_count(count, 1, "Automate's In");
+    check_sent(sent, count, 0, 0xB2, 10, 45, "Automate on This");
+
+    // A slot takes no program change
+    OK(e, g2am_param_set(e, 0, "voice", 2, 1, 0, 18));
+    OK(e, g2am_commit(e));
+    OK(e, g2am_param_set(e, 0, "voice", 2, 0, 0, 13));
+    OK(e, g2am_commit(e));
+    check_count(render_sent(e, SECONDS(0.1), sent), 0, "PCSend to Slot B");
+    g2am_destroy(e);
+}
+
+static void set_zone(g2am_engine * e, int slot, int module, int from, int low, int high, int transpose, int to, int controllers) {
+    int value[6] = {from, low, high, 64 + transpose, to, controllers};
+
+    OK(e, g2am_module_add(e, slot, "voice", module, "NoteZone"));
+
+    for (int p = 0; p < 6; p++) {
+        OK(e, g2am_param_set(e, slot, "voice", module, p, 0, value[p]));
+    }
+}
+
+static void test_note_zone(void) {
+    printf("NoteZone\n");
+    static tSent  sent[SENT_MAX];
+    g2am_engine * e     = make_midi_engine();
+    int           count = 0;
+
+    set_zone(e, 0, 1, 16, 0, 59, 12, 10, 0);     // This, below C4: up an octave to channel 11
+    set_zone(e, 0, 2, 16, 60, 127, 0, 11, 1);    // This, C4 up: channel 12, controllers too
+    set_zone(e, 0, 3, 8, 0, 127, -64, 12, 0);    // channel 9, down 64: channel 13
+    set_zone(e, 0, 4, 17, 0, 127, 0, 14, 0);     // the keyboard: channel 15
+    OK(e, g2am_commit(e));
+    check_count(render_sent(e, SECONDS(0.05), sent), 0, "zones alone");
+
+    midi(e, 0x92, 48, 70, 5);
+    midi(e, 0x92, 60, 71, 6);
+    midi(e, 0x98, 50, 72, 7);
+    count = render_sent(e, SECONDS(0.05), sent);
+    check_count(count, 5, "three notes on");
+    check_sent(sent, count, 0, 0x9A, 60, 70, "the low zone");
+    check_sent(sent, count, 1, 0x9E, 48, 70, "Keyb");      // the selected slot's channel plays as the keyboard
+    check_sent(sent, count, 2, 0x9B, 60, 71, "the high zone");
+    check_sent(sent, count, 3, 0x9E, 60, 71, "Keyb");
+    check_sent(sent, count, 4, 0x9C, 0, 72, "channel 9, not below 0");
+    CHECK((count == 5) && (sent[0].at == 5) && (sent[4].at == 7), "at frames %d and %d, wanted 5 and 7", sent[0].at, sent[4].at);
+
+    // Moved with its key down, a zone still lets go what it played
+    OK(e, g2am_param_set(e, 0, "voice", 1, 3, 0, 64));
+    OK(e, g2am_param_set(e, 0, "voice", 1, 4, 0, 1));
+    OK(e, g2am_commit(e));
+    midi(e, 0x82, 48, 33, 0);
+    midi(e, 0x82, 60, 0, 1);
+    midi(e, 0x88, 50, 0, 2);
+    count = render_sent(e, SECONDS(0.05), sent);
+    check_count(count, 5, "three notes off");
+    check_sent(sent, count, 0, 0x8A, 60, sent[0].bytes[2], "the low zone's note off");
+    check_sent(sent, count, 4, 0x8C, 0, 0, "channel 9's note off");
+
+    midi(e, 0xB2, 74, 55, 0);
+    midi(e, 0xB8, 74, 56, 0);
+    count = render_sent(e, SECONDS(0.05), sent);
+    check_count(count, 1, "a controller");
+    check_sent(sent, count, 0, 0xBB, 74, 55, "Notes+Ctrls alone passes it");
+
+    g2am_note(e, 65, 80, 0);
+    count = render_sent(e, SECONDS(0.05), sent);
+    check_count(count, 1, "a key");
+    check_sent(sent, count, 0, 0x9E, 65, 80, "Keyb");
+    g2am_all_notes_off(e);
+    count = render_sent(e, SECONDS(0.05), sent);
+    check_count(count, 1, "all notes off");
+    check_sent(sent, count, 0, 0x8E, 65, 0, "let go");
+    g2am_destroy(e);
+
+    // Into another slot: channel 9 plays slot B an octave up, and B's own zone hears it on This
+    float * buf = calloc((size_t)SECONDS(0.5), sizeof(float));
+
+    e = make_midi_engine();
+    OK(e, g2am_performance_setting(e, "mode", 1));
+    OK(e, g2am_performance_setting(e, "enabled_a", 1));
+    OK(e, g2am_performance_setting(e, "enabled_b", 1));
+    set_zone(e, 0, 1, 8, 0, 127, 12, 18, 0);
+    build_voice(e, 1);
+    set_zone(e, 1, 5, 16, 0, 127, 0, 15, 0);
+    set_zone(e, 1, 6, 16, 0, 127, 0, 18, 0);     // back into slot B: it must end
+    OK(e, g2am_commit(e));
+    render(e, buf, SECONDS(0.1));
+    midi(e, 0x98, 57, 100, 0);
+    render(e, buf, BLOCK);
+
+    uint8_t bytes[3] = {0};
+
+    CHECK((g2am_midi_out(e, bytes, NULL) == 3) && (bytes[0] == 0x9F) && (bytes[1] == 69), "slot B's zone sent %02X %d", bytes[0], bytes[1]);
+    render(e, buf, SECONDS(0.5));
+
+    double hz = pitch_hz(buf + SECONDS(0.2), SECONDS(0.25));
+
+    CHECK(fabs(cents(hz, 440.0)) < 5.0, "slot B played %.2f Hz, wanted 440", hz);
+    midi(e, 0x88, 57, 0, 0);
+
+    for (int i = 0; i < 8; i++) {
+        render(e, buf, SECONDS(0.5));
+    }
+    CHECK(rms(buf, SECONDS(0.5)) < 1e-3, "slot B still sounds at %g", rms(buf, SECONDS(0.5)));
+    g2am_destroy(e);
+    free(buf);
+}
+
 int main(void) {
     printf("%s\n", g2am_version());
     test_lifetime();
@@ -814,6 +1110,9 @@ int main(void) {
     test_morph_range();
     test_variations();
     test_performance();
+    test_note_send();
+    test_dial_send();
+    test_note_zone();
     test_fx_input();
     test_offline();
     test_latency();
