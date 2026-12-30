@@ -21,6 +21,7 @@
 #include "samplerSmooth.h"
 
 #include <math.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -86,7 +87,7 @@ static tNordZoneMap * map_zone(const tNordZone * zone) {
     return map;
 }
 
-void sampler_smooth_prepare(_Atomic(tSamplerSmooth *) * smooth, uint32_t voices, const tNordSample * sample) {
+static void prepare_under_lock(_Atomic(tSamplerSmooth *) * smooth, uint32_t voices, const tNordSample * sample) {
     tSamplerSmooth * s = atomic_load(smooth);
 
     synthlib_between_prepare();
@@ -110,7 +111,12 @@ void sampler_smooth_prepare(_Atomic(tSamplerSmooth *) * smooth, uint32_t voices,
         if (s == NULL) {
             return;
         }
-        atomic_store(smooth, s);
+        tSamplerSmooth * none = NULL;
+
+        if (!atomic_compare_exchange_strong(smooth, &none, s)) {    // another build got there first
+            free(s);
+            s = none;
+        }
     }
 
     for (uint32_t v = 0; (v < voices) && (v < VOICES); v++) {
@@ -128,6 +134,15 @@ void sampler_smooth_prepare(_Atomic(tSamplerSmooth *) * smooth, uint32_t voices,
             atomic_store(&s->voice[v].ready, true);
         }
     }
+}
+
+// One at a time: the window and the MIDI input each build, and a voice's two stretchers are made in two steps
+void sampler_smooth_prepare(_Atomic(tSamplerSmooth *) * smooth, uint32_t voices, const tNordSample * sample) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+
+    pthread_mutex_lock(&lock);
+    prepare_under_lock(smooth, voices, sample);
+    pthread_mutex_unlock(&lock);
 }
 
 // ---- the audio thread ---------------------------------------------------------------------------------------------

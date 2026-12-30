@@ -22,10 +22,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "nordSample.h"
 
 #define NSMP_SAMPLE_RATE    (44100.0)
+#define NSMP_FILE_MOST      (1L << 30)      // bytes: offsets into a file are 32 bits
 #define NSMP_FULL_SCALE     (8192.0)        // notes §2 - 14-bit samples
 // notes §8 - the two layouts: the original, and the later one with 12-byte chunk headers and 32-bit words
 typedef struct {
@@ -382,6 +384,17 @@ static void apply_key_map_later(const uint8_t * map, uint32_t length, tNordSampl
 
     for (uint32_t e = 0; e < entries; e++, entry += MAP2_ZONE_BYTES) {
         for (uint32_t z = 0; z < sample->zoneCount; z++) {
+            found += (sample->zone[z].id == read_u32(entry + MAP2_ZONE_ID)) ? 1u : 0u;
+        }
+    }
+
+    if (found != sample->zoneCount) {
+        return;    // all of the map or none of it
+    }
+    entry = map + MAP2_COUNT_AT + 3u;
+
+    for (uint32_t e = 0; e < entries; e++, entry += MAP2_ZONE_BYTES) {
+        for (uint32_t z = 0; z < sample->zoneCount; z++) {
             tNordZone * zone = &sample->zone[z];
 
             if (zone->id == read_u32(entry + MAP2_ZONE_ID)) {
@@ -390,14 +403,10 @@ static void apply_key_map_later(const uint8_t * map, uint32_t length, tNordSampl
                 zone->velLow  = entry[MAP2_ZONE_VEL_LOW];
                 zone->velHigh = entry[MAP2_ZONE_VEL_HIGH];
                 zone->gain   *= global;
-                found++;
             }
         }
     }
 
-    if (found != sample->zoneCount) {
-        return;
-    }
     int32_t top = -1;
 
     for (uint32_t z = 0; z < sample->zoneCount; z++) {
@@ -423,7 +432,7 @@ static uint8_t * read_whole_file(const char * path, long * size) {
     }
     fseek(file, 0, SEEK_END);
     long      n    = ftell(file);
-    uint8_t * d    = (n > 0) ? malloc((size_t)n) : NULL;
+    uint8_t * d    = ((n > 0) && (n <= NSMP_FILE_MOST)) ? malloc((size_t)n) : NULL;
 
     fseek(file, 0, SEEK_SET);
 
@@ -468,7 +477,7 @@ bool nord_sample_load(const char * path, tNordSample * sample) {
     for (uint32_t p = f->chunksStart; (p + f->chunkHeader) <= (uint32_t)size;) {
         uint32_t length = read_u32(d + p + f->lengthAt);
 
-        if ((p + f->chunkHeader + length) > (uint32_t)size) {
+        if (length > ((uint32_t)size - p - f->chunkHeader)) {
             break;
         }
 
@@ -566,8 +575,8 @@ static bool ebl_load(const char * path, tNordZone * zone) {
 
     uint32_t        startL = f[0], startR = f[1], endL = f[2], endR = f[3];
     uint32_t        rate   = read_u32_le(h + EBL_RATE);
-    uint32_t        frames = ((endL >= startL) && (endL < limit)) ? (((endL - startL) / 2u) + 1u) : 0u;
-    bool            stereo = (frames > 0u) && (startR > endL) && (endR < limit) && ((endR - startR) == (endL - startL));
+    uint32_t        frames = ((endL >= startL) && (endL < (limit - 1u))) ? (((endL - startL) / 2u) + 1u) : 0u;
+    bool            stereo = (frames > 0u) && (startR > endL) && (endR < (limit - 1u)) && ((endR - startR) == (endL - startL));    // each end is its last frame's first byte
     uint32_t        ch     = stereo ? 2u : 1u;
     float *         out    = (frames > 0u) ? malloc(sizeof(float) * frames * ch) : NULL;
 
@@ -679,7 +688,13 @@ static void emu_zone(tEmuWalk * w, const uint8_t * z, uint32_t length) {
     w->windows     = 0;
 }
 
-static void emu_walk(tEmuWalk * w, const uint8_t * d, uint32_t from, uint32_t to) {
+#define EMU_WALK_DEPTH    (16u)     // far past what a bank nests
+
+static void emu_walk(tEmuWalk * w, const uint8_t * d, uint32_t from, uint32_t to, uint32_t depth) {
+    if (depth > EMU_WALK_DEPTH) {
+        return;
+    }
+
     for (uint32_t p = from; (p + 8u) <= to;) {
         uint32_t        n    = read_u32(d + p + 4);
         const uint8_t * body = d + p + 8;
@@ -692,7 +707,7 @@ static void emu_walk(tEmuWalk * w, const uint8_t * d, uint32_t from, uint32_t to
             bool zones = (memcmp(body, "E5ZL", 4) == 0);
 
             w->inZones = w->inZones || zones;
-            emu_walk(w, d, p + 12u, p + 8u + n);
+            emu_walk(w, d, p + 12u, p + 8u + n, depth + 1u);
             w->inZones = w->inZones && !zones;
         } else if (memcmp(d + p, "E5V1", 4) == 0) {
             w->voiceKey[0] = 0;
@@ -701,7 +716,7 @@ static void emu_walk(tEmuWalk * w, const uint8_t * d, uint32_t from, uint32_t to
             w->voiceVel[1] = 127;
             w->windows     = 0;
             w->zone        = -1;
-            emu_walk(w, d, p + 8u, p + 8u + n);
+            emu_walk(w, d, p + 8u, p + 8u + n, depth + 1u);
         } else if (memcmp(d + p, "Zhdr", 4) == 0) {
             emu_zone(w, body, n);
         } else if ((memcmp(d + p, "ETW ", 4) == 0) && (n > ETW_HIGH)) {
@@ -802,7 +817,7 @@ static void emu_preset_load(const char * path, tEmuBank * bank, uint32_t preset,
     walk.bank      = bank;
     walk.sample    = sample;
     walk.zone      = -1;
-    emu_walk(&walk, bank->data, body + 2u, body + bank->presetLength[preset]);
+    emu_walk(&walk, bank->data, body + 2u, body + bank->presetLength[preset], 0u);
     sample->mapped = (sample->zoneCount > 0u);
 }
 
@@ -824,7 +839,7 @@ void nord_sample_free(tNordSample * sample) {
 }
 
 // notes §4 - every file loaded once and kept: a patch rebuild must never wait on the disk twice
-#define NSMP_CACHE_SIZE    (32)
+#define NSMP_CACHE_SIZE    (256)     // files; what one holds is only allocated when it is read
 
 typedef enum {
     ePresetNotTried,
@@ -834,6 +849,8 @@ typedef enum {
 
 typedef struct {
     char          path[1024];
+    int64_t       size;         // the file as it was when it was read: one that failed is tried again once it changes
+    int64_t       changed;
     bool          loaded;       // a Nord file decoded, or a bank's presets found
     tNordSample   sample;       // a Nord file's one map
     tEmuBank *    bank;         // notes §11 - a bank's, with its presets' maps made on first use
@@ -841,9 +858,22 @@ typedef struct {
     uint8_t       presetState[NORD_SAMPLE_MAX_PRESETS];
 } tCacheEntry;
 
-static tCacheEntry     sCache[NSMP_CACHE_SIZE];
+static tCacheEntry *   sCache[NSMP_CACHE_SIZE];
 static uint32_t        sCacheCount;
 static pthread_mutex_t sCacheLock = PTHREAD_MUTEX_INITIALIZER;
+
+// Whether the file is not as this entry last saw it, which it then takes note of
+static bool cache_entry_changed(tCacheEntry * entry) {
+    struct stat now     = {0};
+    bool        there   = (stat(entry->path, &now) == 0);
+    int64_t     size    = there ? (int64_t)now.st_size : -1;
+    int64_t     changed = there ? (int64_t)now.st_mtime : -1;
+    bool        differs = (size != entry->size) || (changed != entry->changed);
+
+    entry->size    = size;
+    entry->changed = changed;
+    return differs;
+}
 
 static bool cache_entry_load(tCacheEntry * entry) {
     long      size     = 0;
@@ -874,19 +904,43 @@ static bool cache_entry_load(tCacheEntry * entry) {
 
 // Under the lock: the entry for this file, read now if it never was; NULL when the cache is full
 static tCacheEntry * cache_entry(const char * path, bool load) {
+    tCacheEntry * entry = NULL;
+
     for (uint32_t i = 0; i < sCacheCount; i++) {
-        if (strcmp(sCache[i].path, path) == 0) {
-            return &sCache[i];
+        if (strcmp(sCache[i]->path, path) == 0) {
+            if (load && !sCache[i]->loaded && cache_entry_changed(sCache[i])) {
+                nord_sample_free(&sCache[i]->sample);
+                sCache[i]->loaded = cache_entry_load(sCache[i]);
+            }
+            return sCache[i];
         }
     }
 
-    if (!load || (sCacheCount >= NSMP_CACHE_SIZE)) {
+    if (!load || (strlen(path) >= sizeof(entry->path))) {
         return NULL;
     }
-    tCacheEntry * entry = &sCache[sCacheCount++];
 
+    if (sCacheCount < NSMP_CACHE_SIZE) {
+        entry                 = calloc(1, sizeof(*entry));
+
+        if (entry == NULL) {
+            return NULL;
+        }
+        sCache[sCacheCount++] = entry;
+    } else {
+        for (uint32_t i = 0; (i < sCacheCount) && (entry == NULL); i++) {
+            entry = sCache[i]->loaded ? NULL : sCache[i];    // one that failed: nothing holds its sample
+        }
+
+        if (entry == NULL) {
+            return NULL;
+        }
+        nord_sample_free(&entry->sample);
+        memset(entry, 0, sizeof(*entry));
+    }
     snprintf(entry->path, sizeof(entry->path), "%s", path);
-    entry->loaded = cache_entry_load(entry);   // a failure is remembered too
+    (void)cache_entry_changed(entry);
+    entry->loaded = cache_entry_load(entry);   // a failure is remembered too, until the file changes
     return entry;
 }
 

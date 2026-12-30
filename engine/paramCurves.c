@@ -1461,18 +1461,16 @@ double compress_out_db(double inDb, uint32_t thresholdRaw, uint32_t refRaw, uint
 // The gain-reduction meter shows the reduction the settings call for - dB over Thr x (1 - 1/ratio),
 // so nothing at all at 1:1 - as LEDs that each light at their own reduction (sound-engine-notes §122).
 // One copy for the engine's meter and, inverted, for the Compress graph's live point.
-static const double kCompressMeterStepDb[] = {0.0, 1.0, 2.0, 4.5, 6.0, 9.0, 12.0, 15.0};   // LED 1 .. 8, bottom up
-#define COMPRESS_METER_LEDS    (sizeof(kCompressMeterStepDb) / sizeof(kCompressMeterStepDb[0]))
+static const uint32_t kCompressMeterStep[] = {1u, 86u, 172u, 342u, 513u, 769u, 1025u, 1281u, 1537u, 2049u};   // 512 to the halving
+#define COMPRESS_METER_LEDS       (sizeof(kCompressMeterStep) / sizeof(kCompressMeterStep[0]))
+#define COMPRESS_METER_STEP_DB    (6.0206 / 512.0)
 
 uint32_t compress_meter_lit(double reductionDb) {
-    uint32_t lit = 0u;
-
-    if (reductionDb <= 0.0) {
-        return 0u;
-    }
+    double   steps = (reductionDb / COMPRESS_METER_STEP_DB) + 1e-6;   // the reduction is a whole number of finer steps
+    uint32_t lit   = 0u;
 
     for (uint32_t led = 0u; led < (uint32_t)COMPRESS_METER_LEDS; led++) {
-        if (reductionDb >= kCompressMeterStepDb[led]) {
+        if (steps >= (double)kCompressMeterStep[led]) {
             lit = led + 1u;
         }
     }
@@ -1484,7 +1482,7 @@ double compress_meter_reduction_db(uint32_t lit) {
     if (lit == 0u) {
         return 0.0;
     }
-    return kCompressMeterStepDb[((lit > COMPRESS_METER_LEDS) ? COMPRESS_METER_LEDS : lit) - 1u];
+    return (double)kCompressMeterStep[((lit > COMPRESS_METER_LEDS) ? COMPRESS_METER_LEDS : lit) - 1u] * COMPRESS_METER_STEP_DB;
 }
 
 // ─── DXRouter ────────────────────────────────────────────────────────────────

@@ -179,7 +179,11 @@ struct tSamplerCloud {
 
 void sampler_cloud_prepare(_Atomic(tSamplerCloud *) * cloud) {
     if (atomic_load(cloud) == NULL) {
-        atomic_store(cloud, (tSamplerCloud *)calloc(1, sizeof(tSamplerCloud)));
+        tSamplerCloud * none = NULL, * made = calloc(1, sizeof(tSamplerCloud));
+
+        if (!atomic_compare_exchange_strong(cloud, &none, made)) {    // another build got there first
+            free(made);
+        }
     }
 }
 

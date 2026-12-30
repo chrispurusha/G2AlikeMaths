@@ -125,8 +125,11 @@ void sound_engine_global_wheel(uint32_t wheel, double amount);   // the G2X's: 0
 double sound_engine_morph_position(uint32_t group);
 double sound_engine_pitch_bend_position(void);
 double sound_engine_global_wheel_position(uint32_t wheel);
-void sound_engine_midi_cc(uint32_t channel, uint32_t controller, uint32_t value, bool listened);           // §70.13
-void sound_engine_midi_note(uint32_t channel, uint32_t note, uint32_t velocity, bool on, bool listened);   // §70.13
+void sound_engine_midi_variation(uint32_t value);                                                        // controller 70 for the slots the keyboard plays: value / 16 is the variation
+uint32_t sound_engine_keyboard_slots(void);                                                              // a bit for each slot the keyboard, and its controllers, play
+void sound_engine_midi_cc(uint32_t channel, uint32_t controller, uint32_t value, bool listened);         // §70.13
+void sound_engine_midi_note(uint32_t channel, uint32_t note, uint32_t velocity, bool on, bool listened); // §70.13
+void sound_engine_midi_notes_off(void);                                                                  // every NoteRcv's gate low, whatever note-off was missed
 
 // notes §5
 // velocity: 1-127 with a note-on, the release velocity (0 when unknown) with a note-off.
@@ -171,8 +174,8 @@ void sound_engine_set_sample_rate(double sampleRate);
 
 void sound_engine_render(float * out, uint32_t frameCount, uint32_t channelCount);
 
-// notes §245 - in place of a render while nothing goes in or comes out: the effects' LFOs go on, all else rests.
-// false: this graph, or a change on its way, needs rendering
+// notes §245, §246 - in place of a render while nothing goes in or comes out: what runs by itself goes on, all else
+// rests. false: this patch, or a change on its way, needs rendering. The caller decides that it is silent
 bool sound_engine_idle(uint32_t frameCount);
 
 // sound-engine-notes §218 - NaN repairs made by the current engine so far, and the module of the last

@@ -65,6 +65,7 @@ void note_stack_note_off(uint8_t note, uint8_t velocity) {
 
 void note_stack_all_off(void) {
     gHeldCount = 0;
+    sound_engine_midi_notes_off();
     sound_engine_note(-1, 0, false);
 }
 
