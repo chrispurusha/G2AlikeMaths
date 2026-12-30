@@ -5,7 +5,9 @@ reproduction inspired by the Nord G2's sound engine, for other programs to build
 
 An unofficial project. Not affiliated with or endorsed by Clavia.
 
-**State: design and API contract. Nothing is built yet.** See [Docs/status.md](Docs/status.md) for what works.
+**State: built and in use**, by G2Alike and by AllAlike's ModAlike. See [Docs/status.md](Docs/status.md) for what works and what does not yet.
+
+It is free and open source. Donations are gratefully received: see [Support](#support).
 
 ## What it does
 
