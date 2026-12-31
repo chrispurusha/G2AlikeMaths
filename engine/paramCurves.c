@@ -379,7 +379,7 @@ double lfo_rate_hz(uint32_t rangeMode, double paramValue) {
     }
 }
 
-#define DX_LEVEL_MAX    (127.0)   // the G2 reads 127 at the top (panel, 2026-08-10) - not the DX's 99
+#define DX_LEVEL_MAX    (99.0)   // the dials' top; a patch holding more is drawn at it
 
 static double operator_env_level(uint32_t value) {
     return fmin((double)value, DX_LEVEL_MAX) / DX_LEVEL_MAX;
