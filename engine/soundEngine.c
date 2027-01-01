@@ -46,6 +46,7 @@ extern "C" {
 #include "types.h"
 #include "dataBase.h"
 #include "cableChain.h"
+#include "fpuFlush.h"
 #include "globalVars.h"
 #include "renderParams.h"
 #include "paramCurves.h"
@@ -4131,6 +4132,17 @@ static void stored_voice_notes(tSoundEngineParams * params, uint32_t slot) {
     }
 }
 
+// notes §256 - the most voices any patch may sound here, 0 for no limit: this computer's, so every engine's
+static _Atomic uint32_t gVoiceLimit = 0;
+
+void sound_engine_set_voice_limit(uint32_t voices) {
+    atomic_store(&gVoiceLimit, (voices < MAX_VOICES) ? voices : 0u);
+}
+
+uint32_t sound_engine_voice_limit(void) {
+    return atomic_load(&gVoiceLimit);
+}
+
 // notes §68
 static uint32_t voice_count_for_patch(uint32_t slot) {
     uint32_t count = 1;
@@ -4437,6 +4449,19 @@ uint32_t sound_engine_stats_epoch(void) {
 // notes §207 - blocks rendered later than their deadline since the selected slot's patch arrived
 uint32_t sound_engine_late_blocks(void) {
     return atomic_load(&gRenderLateBlocks[ENGINE_DOC]);
+}
+
+// notes §255 - what a patch would take of a G2, as the G2 itself reports it; over 100 when it does not fit
+void sound_engine_patch_load(uint32_t slot, uint32_t location, double * cyclesPercent, double * memoryPercent) {
+    tAreaLoad load = budget_area_load(slot, location);
+
+    *cyclesPercent = (100.0 * load.cycles) / BUDGET_CYCLES;
+    *memoryPercent = 100.0 * budget_memory(&load);
+}
+
+// notes §238, §255 - how many of the voices it asks for a G2 would give it
+uint32_t sound_engine_patch_voices(uint32_t slot) {
+    return budget_assigned_voices(slot, voice_count_for_patch(slot));
 }
 
 uint32_t sound_engine_load_percent(void) {
@@ -9227,6 +9252,14 @@ static void build_snapshot(SE_ARG, tSoundEngineParams * out) {
     if ((snapshot.restLive == true) && (snapshot.voiceCount > 1u) && (voices_merge_early(&snapshot) == false)) {
         snapshot.voiceCount = budget_assigned_voices(engine_slot(), snapshot.voiceCount);   // notes §238
         snapshot.restVoices = snapshot.voiceCount;
+    }
+    {
+        uint32_t limit = atomic_load(&gVoiceLimit);   // notes §256
+
+        if (limit > 0u) {
+            snapshot.voiceCount = (snapshot.voiceCount < limit) ? snapshot.voiceCount : limit;
+            snapshot.restVoices = (snapshot.restVoices < limit) ? snapshot.restVoices : limit;
+        }
     }
     rest_plan(&snapshot);
     samplers_prepare(tEngineIdx, &snapshot);
@@ -18494,6 +18527,7 @@ static void * split_worker(void * arg) {
 #endif
 
     split_thread_make_realtime();
+    (void)fpu_flush_denormals();   // notes §254 - for the life of the thread
 
     for ( ; ;) {
         split_sem_wait(sp->go);
@@ -20208,6 +20242,8 @@ void sound_engine_render(float * out, uint32_t frameCount, uint32_t channelCount
     if ((out == NULL) || (channelCount == 0u) || (channelCount > RENDER_MIX_FLOATS)) {
         return;
     }
+    uintptr_t       fpu     = fpu_flush_denormals();   // notes §254
+
     atomic_store(&c->rendering, true);
     change_lock(c);
 
@@ -20235,6 +20271,7 @@ void sound_engine_render(float * out, uint32_t frameCount, uint32_t channelCount
         change_tail_render(c, out, frameCount, channelCount);
     }
     change_unlock(c);
+    fpu_restore(fpu);
 }
 
 void sound_engine_detach(void) {

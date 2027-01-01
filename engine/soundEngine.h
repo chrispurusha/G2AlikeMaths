@@ -154,6 +154,14 @@ uint32_t sound_engine_voices_sounding(void);
 // peak. Approaching 100 % means the engine is running out of its deadline, which is what crackling
 // is; well below it means a crackle is something else.
 uint32_t sound_engine_load_percent(void);
+
+void sound_engine_patch_load(uint32_t slot, uint32_t location, double * cyclesPercent, double * memoryPercent); // sound-engine-notes §255
+uint32_t sound_engine_patch_voices(uint32_t slot);
+
+// sound-engine-notes §256 - taken up at the next sound_engine_update_from_patch()
+void sound_engine_set_voice_limit(uint32_t voices);
+uint32_t sound_engine_voice_limit(void);
+
 uint32_t sound_engine_late_blocks(void);   // sound-engine-notes §207
 uint32_t sound_engine_stats_epoch(void);
 
