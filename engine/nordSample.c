@@ -464,6 +464,12 @@ bool nord_sample_load(const char * path, tNordSample * sample) {
     if (d == NULL) {
         return false;
     }
+
+    if ((size > 47) && (d[4] == 1u) && (memcmp(d + 44, "NWS", 3) == 0)) {   // notes §8 - the later header on the original chunks
+        size -= 20;
+        memmove(d + 24, d + 44, (size_t)size - 24);
+        d[4]  = 0;
+    }
     const tFormat * f         = ((size > 4) && (d[4] == 1u)) ? &kFormatLater : &kFormatOriginal; // notes §8
 
     if ((size < (long)f->chunksStart) || (memcmp(d, "CBIN", 4) != 0) || (memcmp(d + 8, "nsmp", 4) != 0)) {
